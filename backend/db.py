@@ -1,7 +1,8 @@
 import time
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import JSON, ForeignKey, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
-from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):

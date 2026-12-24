@@ -1,5 +1,6 @@
 from alembic import context
-from db import engine, Base
+
+from db import Base, engine
 
 with engine.connect() as connection:
     context.configure(connection=connection, target_metadata=Base.metadata)

@@ -1,14 +1,17 @@
 import secrets
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
-from typing import Literal
-from auth import app, owner, connection
-from db import settings as cfg, Job, Resume, Event, Feed, Profile, Control, now
+
+from auth import app, connection, owner
+from db import Control, Event, Feed, Job, Profile, Resume, now
+from db import settings as cfg
 from discovery import parse_key
 from matching import ProfileData
-from pipeline import tick, latest, MODEL
+from pipeline import MODEL, latest, tick
 
 api = APIRouter(prefix="/api", dependencies=[Depends(owner)])
 

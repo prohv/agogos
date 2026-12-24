@@ -1,0 +1,179 @@
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+import auth
+import pipeline
+from db import Base, Control, Feed, Job, now, settings
+from discovery import normalize, parse_key, sync
+from main import app
+from matching import ProfileData, assemble, evaluate
+
+PROFILE = dict(
+    name="Example",
+    contact="a@example.org",
+    education="Student",
+    graduation=2027,
+    locations=["India"],
+    skills=["Python", "SQL", "Docker"],
+    claims=[
+        dict(
+            id="c1",
+            section="Projects",
+            heading="Queue",
+            tags=["SQL"],
+            text="Built SQL queues",
+            approved=True,
+        ),
+        dict(
+            id="c2",
+            section="Experience",
+            heading="Team",
+            tags=["SQL"],
+            text="Unverified",
+        ),
+    ],
+)
+ROW = dict(
+    title="Backend Intern",
+    id=1,
+    location={"name": "India"},
+    absolute_url="https://job-boards.greenhouse.io/acme/jobs/1",
+    content="Design and build production Python SQL Docker services with mentorship.",
+)
+KEY = "greenhouse:acme"
+
+
+@pytest.fixture()
+def harness(tmp_path, monkeypatch):
+    engine = create_engine("sqlite:///" + str(tmp_path / "test.db"))
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine, expire_on_commit=False)
+    with sessions.begin() as db:
+        db.add(Control(id=1, owner="owner"))
+    for module in [auth, pipeline]:
+        monkeypatch.setattr(module, "Session", sessions)
+    monkeypatch.setattr(settings, "cron_secret", "z" * 40)
+    monkeypatch.setattr(settings, "gemini_unbilled", False)
+    monkeypatch.setattr(pipeline, "verify", lambda j: True)
+    monkeypatch.setattr(
+        pipeline, "fetch", lambda key: list(normalize(key, {"jobs": [ROW, ROW]}))
+    )
+    with TestClient(app) as client:
+        yield client, sessions
+
+
+def test_owner_and_cron_are_separate(harness):
+    client, _ = harness
+    assert client.get("/api/workspace").status_code in (401, 403)
+    assert client.post("/internal/tick").status_code == 403
+    assert (
+        client.get(
+            "/api/workspace",
+            headers={"Authorization": "Bearer " + auth.tokens.dumps("other")},
+        ).status_code
+        == 403
+    )
+
+
+def test_day_and_history(harness):
+    client, sessions = harness
+    client.headers["Authorization"] = "Bearer " + auth.tokens.dumps("owner")
+    assert client.put("/api/profile?version=0", json=PROFILE).is_success
+    assert client.put("/api/feed", json={"key": KEY}).is_success
+    assert client.put("/api/feed", json={"key": "lever:../private"}).status_code == 422
+
+    def run():
+        res = client.post(
+            "/internal/tick",
+            headers={"Authorization": "Bearer " + settings.cron_secret},
+        )
+        assert res.is_success
+        return client.get("/api/workspace").json()
+
+    run()
+    with sessions.begin() as db:
+        db.get(Feed, KEY).checked = 0
+    data = run()
+    assert len(data["events"]) == len(data["jobs"]) == 1
+    j = data["jobs"][0]
+    assert j["state"] == "ready" and j["outcome"] == ""
+    doc = j["resume"]
+    assert [c["id"] for c in doc["content"]["bullets"]] == ["c1"]
+    assert client.patch(
+        "/api/jobs/1", json={"outcome": "Applied", "submitted": doc["id"]}
+    ).is_success
+    assert client.put(
+        "/api/profile?version=1", json={**PROFILE, "name": "Edited"}
+    ).is_success
+    assert client.get("/api/resumes/1").json()["content"]["name"] == "Example"
+    assert client.put("/api/profile?version=1", json=PROFILE).status_code == 409
+
+
+def test_eligibility():
+    j = Job(**next(normalize(KEY, {"jobs": [ROW]})))
+    p = ProfileData(**PROFILE)
+    assert evaluate(j, p)[0] == "prepare"
+    with pytest.raises(ValueError):
+        assemble(j, p, [("c2", 0)])
+    j.description += " Must graduate in 2028."
+    assert evaluate(j, p)[0] == "archive"
+    p.graduation = None
+    assert evaluate(j, p)[0] == "review"
+
+
+def test_lifecycle(harness):
+    _, sessions = harness
+    with sessions.begin() as db:
+        f = Feed(key=KEY)
+        db.add(f)
+        sync(db, f, list(normalize(KEY, {"jobs": [ROW]})))
+        sync(db, f, [])
+        j = db.scalar(select(Job))
+        assert j.state != "closed"
+        sync(db, f, [])
+        assert j.state == "closed"
+        sync(db, f, list(normalize(KEY, {"jobs": [ROW]})))
+        assert j.state == "pending"
+        db.get(Control, 1).lease = now() + 5
+    assert pipeline.tick() == {"busy": True}
+
+
+def test_limits(harness, monkeypatch):
+    for k, v in dict(
+        gemini_unbilled=True,
+        gemini_api_key="test",
+        gemini_rpm=10,
+        gemini_rpd=1,
+        gemini_tpm=100,
+    ).items():
+        monkeypatch.setattr(settings, k, v)
+    assert not pipeline.reserve(90)
+    assert pipeline.reserve(60)
+    assert not pipeline.reserve(1)
+
+
+def test_sources():
+    for k in ["lever:../../", "greenhouse:", "ashby:https://example.org"]:
+        with pytest.raises(ValueError):
+            parse_key(k)
+    assert not list(
+        normalize(KEY, {"jobs": [{**ROW, "absolute_url": "http://127.0.0.1"}]})
+    )
+    for provider, field, domain in [
+        ("lever", "hostedUrl", "jobs.lever.co"),
+        ("ashby", "jobUrl", "jobs.ashbyhq.com"),
+    ]:
+        row = {**ROW, "absolute_url": None, field: "https://" + domain + "/co/abc"}
+        assert (
+            len(
+                list(
+                    normalize(
+                        provider + ":co",
+                        [row] if provider == "lever" else {"jobs": [row]},
+                    )
+                )
+            )
+            == 1
+        )

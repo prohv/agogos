@@ -1,12 +1,15 @@
-from datetime import datetime
 import json
 import secrets
+from datetime import datetime
 from zoneinfo import ZoneInfo
+
 import httpx
 from sqlalchemy import select, update
-from db import Session, Job, Feed, Control, Profile, Resume, Event, now, settings as cfg
+
+from db import Control, Event, Feed, Job, Profile, Resume, Session, now
+from db import settings as cfg
 from discovery import fetch, sync, trusted
-from matching import ProfileData, evaluate, candidates, contains, assemble
+from matching import ProfileData, assemble, candidates, contains, evaluate
 
 MODEL = "gemini-3.5-flash-lite"
 PACIFIC = ZoneInfo("America/Los_Angeles")
@@ -118,6 +121,15 @@ def rank_batch(jobs, p):
 def verify(job):
     if not trusted(job.url, job.feed.split(":")[0]):
         return False
+    if job.feed.startswith("greenhouse:"):
+        _, slug, job_id = job.identity.split(":", 2)
+        if not job_id.isdigit():
+            return False
+        response = httpx.get(
+            f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{job_id}",
+            timeout=7,
+        )
+        return response.status_code == 200 and str(response.json().get("id")) == job_id
     with httpx.stream("GET", job.url, timeout=5) as response:
         return response.status_code == 200
 
@@ -156,7 +168,7 @@ def process():
         try:
             if verify(j):
                 live.append(j)
-        except httpx.HTTPError:
+        except (httpx.HTTPError, ValueError, AttributeError):
             pass
     picks = rank_batch(live, p)
     with Session.begin() as db:

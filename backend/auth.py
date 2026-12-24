@@ -1,12 +1,15 @@
 import secrets
+
 from authlib.integrations.starlette_client import OAuth
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.security import HTTPBearer
-from itsdangerous import URLSafeTimedSerializer, BadSignature
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 from starlette.middleware.sessions import SessionMiddleware
-from db import Session, Control, settings as cfg
+
+from db import Control, Session
+from db import settings as cfg
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 secret = cfg.session_secret or secrets.token_urlsafe(48)

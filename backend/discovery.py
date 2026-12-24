@@ -1,10 +1,12 @@
 import hashlib
 import html
 import re
-from urllib.parse import urlsplit
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
+
 import httpx
 from sqlalchemy import select
+
 from db import Job, now
 
 BOARDS = {
@@ -63,6 +65,15 @@ def normalize(key, data):
         ):
             continue
         url = row.get("absolute_url") or row.get("hostedUrl") or row.get("jobUrl")
+        # Some employers redirect to a custom site. Always enter through the
+        # board's canonical job-specific link and never fetch a custom host.
+        if (
+            provider == "greenhouse"
+            and str(row.get("id", "")).isdigit()
+            and url
+            and url.startswith("https://")
+        ):
+            url = f"https://job-boards.greenhouse.io/{slug}/jobs/{row['id']}"
         if not url or not trusted(url, provider):
             continue
         location = row.get("location") or row.get("categories", {}).get("location", "")
