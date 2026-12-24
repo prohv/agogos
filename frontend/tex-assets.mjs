@@ -27,3 +27,11 @@ if (!existsSync(dir + "/" + revision)) {
   if (!existsSync(dir + "/fmt/latex.fmt")) throw Error("Incomplete TeX bundle");
   writeFileSync(dir + "/" + revision, "");
 }
+// Hosts may transparently decompress .gz, but the engine expects raw gzip bytes.
+import { readFileSync, copyFileSync } from "node:fs";
+copyFileSync(dir + "/index.json.gz", dir + "/index.bin");
+const worker = "public/engine/worker.js";
+writeFileSync(
+  worker,
+  readFileSync(worker, "utf8").replace("index.json.gz", "index.bin"),
+);
