@@ -5,9 +5,9 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, update
 
-from db import Job, now
+from db import Event, Job, now
 
 BOARDS = {
     "greenhouse": (
@@ -134,6 +134,9 @@ def sync(db, feed, rows):
             db.add(Job(feed=feed.key, **fields))
             continue
         if job.revision != fields["revision"] or job.state == "closed":
+            db.execute(
+                update(Event).where(Event.job_id == job.id).values(archived=True)
+            )
             for k, v in fields.items():
                 setattr(job, k, v)
             job.state = "pending"

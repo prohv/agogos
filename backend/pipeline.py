@@ -142,7 +142,7 @@ def process():
         p = ProfileData(**profile.data)
         pending = (
             select(Job)
-            .where(Job.state == "pending", Job.dismissed.is_(False))
+            .where(Job.state == "pending", Job.dismissed.is_(False), Job.outcome == "")
             .limit(300)
         )
         for job in db.scalars(pending):
@@ -154,15 +154,24 @@ def process():
                 select(Job)
                 .where(
                     Job.state == "prepare",
+                    Job.outcome == "",
                     Job.misses == 0,
                     Job.next_attempt <= now(),
                     Job.dismissed.is_(False),
                     Job.verified > now() - 86400,
                 )
                 .order_by(Job.score.desc(), Job.seen.desc())
-                .limit(3)
+                .limit(60)
             )
         )
+    # Give an adjacent role a slot when the highest scores are all direct matches.
+    if len(jobs) > 3 and not any("Adjacent role" in str(j.reasons) for j in jobs[:3]):
+        adjacent = next(
+            (j for j in jobs[3:] if "Adjacent role" in str(j.reasons)), None
+        )
+        if adjacent:
+            jobs[2] = adjacent
+    jobs = jobs[:3]
     live = []
     for j in jobs:
         try:

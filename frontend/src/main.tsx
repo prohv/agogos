@@ -255,6 +255,15 @@ function Detail({
         </div>
       )}
       <h3>Why this matched · {j.score}/100</h3>
+      {j.state === "review" && !j.dismissed && !j.outcome && (
+        <button
+          onClick={() =>
+            save("jobs/" + j.id + "/confirm?revision=" + j.revision, "POST")
+          }
+        >
+          I verified eligibility · Queue for next sync
+        </button>
+      )}
       <div className="flex wrap">
         {j.reasons.map((r) => (
           <span key={r} className="tag">

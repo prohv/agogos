@@ -302,9 +302,28 @@ export function Sources({ data, save }: Props) {
           <Radio /> Company boards
         </h3>
         <p>
-          Use the company slug from an official board. For example,
-          greenhouse:stripe, lever:company or ashby:company.
+          Use the company slug from an official board or add a suggested source.
         </p>
+        <div className="flex wrap">
+          {[
+            "greenhouse:stripe",
+            "greenhouse:cloudflare",
+            "lever:palantir",
+            "ashby:ramp",
+          ]
+            .filter((k) => !data.feeds.some((f) => f.key === k))
+            .map((k) => (
+              <button
+                type="button"
+                key={k}
+                onClick={() => save("feed", "PUT", { key: k })}
+              >
+                <Plus />
+                {k}
+              </button>
+            ))}
+        </div>
+        <br />
         <form
           className="flex"
           onSubmit={async (e) => {

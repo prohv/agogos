@@ -10,7 +10,7 @@ from auth import app, connection, owner
 from db import Control, Event, Feed, Job, Profile, Resume, now
 from db import settings as cfg
 from discovery import parse_key
-from matching import ProfileData
+from matching import ProfileData, candidates
 from pipeline import MODEL, latest, tick
 
 api = APIRouter(prefix="/api", dependencies=[Depends(owner)])
@@ -32,7 +32,7 @@ def workspace(db=Depends(connection)):
     rows = []
     for j in db.scalars(select(Job).order_by(Job.score.desc(), Job.seen.desc())):
         row = jsonable_encoder(j)
-        if j.state == "ready" and (j.misses or now() - j.verified > 86400):
+        if j.state != "closed" and (j.misses or now() - j.verified > 86400):
             row["state"] = "stale"
         rows.append(row)
     docs = {}
@@ -51,7 +51,19 @@ def workspace(db=Depends(connection)):
         version=profile.id if profile else 0,
         feeds=list(db.scalars(select(Feed).order_by(Feed.key))),
         events=list(
-            db.scalars(select(Event).where(~Event.archived).order_by(Event.id.desc()))
+            db.scalars(
+                select(Event)
+                .join(Job)
+                .where(
+                    ~Event.archived,
+                    ~Job.dismissed,
+                    Job.state.in_(["ready", "review"]),
+                    Job.misses == 0,
+                    Job.verified > now() - 86400,
+                    Job.outcome == "",
+                )
+                .order_by(Event.id.desc())
+            )
         ),
         synced=control.synced,
         quota=control.quota,
@@ -73,6 +85,10 @@ def save_profile(profile: ProfileData, version: int, db=Depends(connection)):
         raise HTTPException(409, "Profile changed. Refresh before saving.")
     if len({c.id for c in profile.claims}) != len(profile.claims):
         raise HTTPException(422, "Duplicate claim IDs")
+    for claim in profile.claims:
+        claim.variants = [v.strip() for v in claim.variants if v.strip()]
+        if not claim.approved:
+            claim.public = False
     data = profile.model_dump()
     if current and data == current.data:
         return {"changed": False}
@@ -98,6 +114,32 @@ def feed(source: Source, db=Depends(connection)):
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     db.merge(Feed(key=source.key, enabled=source.enabled))
+    return {"ok": True}
+
+
+@api.post("/jobs/{key}/confirm")
+def confirm(key: int, revision: str, db=Depends(connection)):
+    job = db.get(Job, key, with_for_update=True)
+    if (
+        not job
+        or job.state != "review"
+        or job.revision != revision
+        or job.misses
+        or now() - job.verified > 86400
+    ):
+        raise HTTPException(409, "The listing changed. Refresh before confirming.")
+    p = ProfileData(**latest(db).data)
+    if not (p.name and p.contact and p.education and candidates(job, p)):
+        raise HTTPException(
+            422, "Complete your profile and approve matching evidence first."
+        )
+    job.state = "prepare"
+    job.attempts = job.next_attempt = 0
+    job.reasons = [
+        "Eligibility confirmed by you",
+        *[x for x in job.reasons if "+" in x or "•" in x],
+    ]
+    db.execute(update(Event).where(Event.job_id == key).values(archived=True))
     return {"ok": True}
 
 

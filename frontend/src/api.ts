@@ -30,6 +30,7 @@ export type Job = {
   location: string;
   description: string;
   score: number;
+  revision: string;
   state: string;
   reasons: string[];
   feed: string;

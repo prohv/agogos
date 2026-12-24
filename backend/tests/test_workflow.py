@@ -154,6 +154,49 @@ def test_limits(harness, monkeypatch):
     assert not pipeline.reserve(1)
 
 
+def test_gemini_only_ranks_permitted_text(harness, monkeypatch):
+    import httpx
+
+    p = ProfileData(**PROFILE)
+    p.claims[0].public = True
+    p.claims[0].variants = ["Implemented SQL queues"]
+    job = Job(id=7, **next(normalize(KEY, {"jobs": [ROW]})))
+    monkeypatch.setattr(pipeline, "reserve", lambda n: True)
+
+    def answer(url, headers, json, timeout):
+        text = json["contents"][0]["parts"][0]["text"]
+        assert (
+            p.contact not in text
+            and "Unverified" not in text
+            and "Implemented SQL queues" in text
+        )
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={"candidates": [{"content": {"parts": [{"text": '{"7":[[0,1]]}'}]}}]},
+        )
+
+    monkeypatch.setattr(pipeline.httpx, "post", answer)
+    result = pipeline.rank_batch([job], p)
+    assert assemble(job, p, result[7])["bullets"][0]["text"] == "Implemented SQL queues"
+
+
+def test_confirm_resumes_after_review(harness):
+    client, sessions = harness
+    client.headers["Authorization"] = "Bearer " + auth.tokens.dumps("owner")
+    client.put("/api/profile?version=0", json={**PROFILE, "locations": []})
+    client.put("/api/feed", json={"key": KEY})
+    pipeline.tick()
+    job = client.get("/api/workspace").json()["jobs"][0]
+    assert job["state"] == "review"
+    assert client.post("/api/jobs/1/confirm?revision=old").status_code == 409
+    assert client.post("/api/jobs/1/confirm?revision=" + job["revision"]).is_success
+    pipeline.tick()
+    data = client.get("/api/workspace").json()
+    assert data["jobs"][0]["state"] == "ready"
+    assert len(data["events"]) == 1
+
+
 def test_sources():
     for k in ["lever:../../", "greenhouse:", "ashby:https://example.org"]:
         with pytest.raises(ValueError):
