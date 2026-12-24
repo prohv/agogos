@@ -1,0 +1,190 @@
+import re
+from datetime import datetime
+from pydantic import BaseModel, Field, ConfigDict
+from db import now
+
+
+class Claim(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    id: str = Field(min_length=1, max_length=100)
+    heading: str = Field(min_length=1, max_length=145)
+    section: str = Field(pattern="^(Projects|Experience|Awards)$")
+    text: str = Field(min_length=1, max_length=400)
+    tags: list[str] = []
+    evidence: str = ""
+    approved: bool = False
+    public: bool = False
+    variants: list[str] = []
+
+
+class ProfileData(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = ""
+    contact: str = ""
+    education: str = ""
+    graduation: int | None = None
+    roles: list[str] = [
+        "backend",
+        "software engineering",
+        "platform engineering",
+        "developer tools",
+        "cloud security",
+        "cybersecurity",
+    ]
+    locations: list[str] = []
+    exclusions: list[str] = []
+    authorization: list[str] = []
+    skills: list[str] = []
+    claims: list[Claim] = []
+
+
+def contains(text, term):
+    return bool(
+        term.strip()
+        and re.search(r"(?<!\w)" + re.escape(term.strip()) + r"(?!\w)", text, re.I)
+    )
+
+
+def evaluate(job, p):
+    title = job.title.lower()
+    text = title + " " + job.description.lower()
+    if any(contains(text, x) for x in p.exclusions):
+        return "archive", 0, ["Excluded keyword"]
+    location = job.location
+    place = any(contains(location, x) for x in p.locations)
+    gaps = []
+    if not place:
+        gaps.append("Confirm location or remote eligibility")
+    if not job.description:
+        gaps.append("Missing job description")
+    for sentence in re.split(r"[.;\n]", job.description):
+        if re.search(r"graduat|class of|batch of", sentence, re.I):
+            years = [int(y) for y in re.findall(r"\b20[2-4]\d\b", sentence)]
+            if years and p.graduation not in years:
+                if (
+                    p.graduation
+                    and len(set(years)) == 1
+                    and re.search(r"\b(must|only|required)\b", sentence, re.I)
+                    and not re.search("before|after|by |earlier|later", sentence, re.I)
+                ):
+                    return (
+                        "archive",
+                        0,
+                        ["Graduation requirement conflicts with profile"],
+                    )
+                gaps.append("Check graduation window")
+    if re.search(
+        r"visa|sponsorship|authorized to work|work authori|citizenship|security clearance|right to work|permanent resident",
+        text,
+    ):
+        if not any(contains(location, x) for x in p.authorization) or re.search(
+            r"citizenship|security clearance|permanent resident", text
+        ):
+            gaps.append("Confirm work authorization")
+    if re.search(
+        r"\b(must|required|mandatory)\b.{0,75}\b(phd|ph\.d|masters?|fluent|available|enrolled)\b",
+        text,
+    ):
+        gaps.append("Confirm mandatory qualifications")
+    direct = any(contains(title, x) for x in p.roles)
+    related = any(contains(text, x) for x in p.roles)
+    skills = [s for s in dict.fromkeys(p.skills) if contains(text, s)]
+    evidence = sorted(
+        [(sum(contains(text, t) for t in c.tags), c) for c in p.claims if c.approved],
+        key=lambda pair: -pair[0],
+    )
+    matches = [c for n, c in evidence if n]
+    if not (related or len(skills) >= 2 and matches):
+        return "archive", 0, ["Outside target roles"]
+    if not matches or not p.name or not p.contact or not p.education:
+        gaps.append("Complete profile and approve relevant evidence")
+    value = [
+        x
+        for x in [
+            "mentor",
+            "mentorship",
+            "ship",
+            "design",
+            "build",
+            "production",
+            "stipend",
+            "salary",
+        ]
+        if contains(text, x)
+    ]
+    fresh = 4
+    if job.posted:
+        try:
+            age = now() - datetime.fromisoformat(job.posted).timestamp()
+            fresh = 10 if age < 3 * 86400 else 6 if age < 14 * 86400 else 1
+        except ValueError:
+            pass
+    parts = {
+        "Role" if direct else "Adjacent role": 25 if direct else 19,
+        "Skills": min(25, 9 * len(skills)),
+        "Evidence": 15 if matches else 0,
+        "Opportunity": min(15, 5 * len(value)),
+        "Freshness": fresh,
+        "Location": 10 if place else 0,
+    }
+    score = sum(parts.values())
+    reasons = list(dict.fromkeys(gaps)) + [f"{k} +{v}" for k, v in parts.items()]
+    if skills:
+        reasons.append("Matched • " + ", ".join(skills))
+    if matches:
+        reasons.append("Evidence • " + matches[0].heading)
+    if value:
+        reasons.append("Listing mentions • " + ", ".join(value))
+    return (
+        (
+            "review"
+            if gaps or 60 <= score < 80
+            else "prepare"
+            if score >= 80
+            else "archive"
+        ),
+        score,
+        reasons,
+    )
+
+
+def candidates(job, p):
+    text = job.title + " " + job.description
+    claims = [
+        c for c in p.claims if c.approved and any(contains(text, t) for t in c.tags)
+    ]
+    return sorted(claims, key=lambda c: -sum(contains(text, t) for t in c.tags))[:12]
+
+
+def assemble(job, p, picks=None):
+    pool = candidates(job, p)
+    if not pool:
+        raise ValueError("No approved evidence")
+    choices = {c.id: c for c in pool}
+    ordered = []
+    for key, index in picks or []:
+        if (
+            key not in choices
+            or not isinstance(index, int)
+            or not 0 <= index <= len(choices[key].variants)
+        ):
+            raise ValueError("Unknown evidence")
+        c = choices.pop(key)
+        ordered.append((c, [c.text, *c.variants][index]))
+    ordered.extend((c, c.text) for c in choices.values())
+    bullets = []
+    for c, line in ordered:
+        if line not in [b["text"] for b in bullets]:
+            bullets.append(
+                dict(id=c.id, heading=c.heading, section=c.section, text=line)
+            )
+    return dict(
+        name=p.name,
+        contact=p.contact,
+        education=p.education,
+        skills=sorted(p.skills, key=lambda s: not contains(job.description, s))[:16],
+        bullets=bullets[:9],
+        method="Gemini" if picks else "Local",
+        template="article-v1",
+        prompt="evidence-v1",
+    )
