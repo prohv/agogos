@@ -1,0 +1,623 @@
+import { useState, useEffect, useRef } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  ArrowUpRight,
+  ArrowRight,
+  Bell,
+  Bookmark,
+  BriefcaseBusiness,
+  Check,
+  ChevronLeft,
+  Download,
+  Eye,
+  FileText,
+  Inbox,
+  LayoutGrid,
+  LogOut,
+  Menu,
+  RefreshCw,
+  Search,
+  Settings2,
+  UserRound,
+  X,
+  Archive,
+} from "lucide-react";
+import {
+  api,
+  server,
+  logout,
+  ago,
+  type Workspace,
+  type Job,
+  type Resume,
+  type Save,
+} from "./api";
+import { ProfileEditor, Sources } from "./Setup";
+import "@fontsource-variable/inter/index.css";
+import "./style.css";
+
+function Brand() {
+  return (
+    <div className="brand">
+      <svg viewBox="0 0 40 40" fill="none">
+        <path d="M4 32 20 5l16 27H25l-5-9-5 9z" fill="currentColor" />
+        <circle cx="20" cy="32" r="4" fill="#ff623d" />
+      </svg>
+      agogos
+    </div>
+  );
+}
+function Login() {
+  return (
+    <main className="login">
+      <div className="intro">
+        <Brand />
+        <div>
+          <div className="eyebrow">
+            <i />
+            PRIVATE WORKSPACE
+          </div>
+          <h1>
+            Your internship
+            <br />
+            radar<span>.</span>
+          </h1>
+          <p>
+            Find relevant openings, review the evidence and take a tailored
+            resume to each application.
+          </p>
+          <a className="primary button" href={server + "/auth/login"}>
+            Sign in with Google <ArrowRight />
+          </a>
+        </div>
+        <small>Single-user access · Applications stay in your hands</small>
+      </div>
+      <div className="poster" aria-hidden="true">
+        <div className="row">
+          <span>AG / 01</span>
+          <span>OPPORTUNITY RADAR</span>
+        </div>
+        <svg viewBox="0 0 600 640">
+          <defs>
+            <radialGradient id="sun">
+              <stop stopColor="#ffc65f" />
+              <stop offset="1" stopColor="#ff6240" />
+            </radialGradient>
+          </defs>
+          <circle cx="347" cy="266" r="148" fill="url(#sun)" />
+          {Array.from({ length: 36 }, (_, i) => (
+            <ellipse
+              key={i}
+              cx="300"
+              cy="335"
+              rx={275 - i * 3}
+              ry={84 + i * 3}
+              transform={"rotate(" + (-39 + i * 2) + " 300 335)"}
+              fill="none"
+              stroke="#bad5ec"
+              opacity={0.7}
+              strokeWidth="1.15"
+            />
+          ))}
+          <circle cx="153" cy="159" r="10" fill="#ebf3e9" />
+          <circle cx="455" cy="493" r="6" fill="#ff7141" />
+        </svg>
+        <div className="row">
+          <span>01 / DISCOVER</span>
+          <span>02 / PREPARE</span>
+          <span>03 / APPLY</span>
+        </div>
+      </div>
+    </main>
+  );
+}
+
+type PDFState = { url?: string; error?: string };
+function usePdfs(jobs: Job[], focus: number) {
+  const [pdfs, set] = useState<Record<number, PDFState>>({});
+  const busy = useRef(false);
+  const queue = jobs
+    .filter((j) => j.resume && !j.dismissed && !j.outcome)
+    .sort((a, b) => Number(b.id === focus) - Number(a.id === focus));
+  const next = queue.find((j) => !pdfs[j.resume!.id])?.resume;
+  useEffect(() => {
+    if (!next || busy.current) return;
+    busy.current = true;
+    import("./pdf")
+      .then((m) => m.compile(next.content))
+      .then((url) => ({ url }))
+      .catch((e) => ({ error: e.message }))
+      .then((result) => {
+        busy.current = false;
+        set((prev) => ({ ...prev, [next.id]: result }));
+      });
+  }, [next, pdfs]);
+  useEffect(() => {
+    const current = new Set(jobs.map((j) => j.resume?.id));
+    for (const [id, file] of Object.entries(pdfs))
+      if (!current.has(+id) && file.url) URL.revokeObjectURL(file.url);
+  }, [jobs, pdfs]);
+  return pdfs;
+}
+function Initial({ job }: { job: Job }) {
+  return (
+    <span className={"initial shade" + (job.company.charCodeAt(0) % 4)}>
+      {job.company.slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+function Detail({
+  job: j,
+  back,
+  file,
+  save,
+}: {
+  job: Job;
+  back: () => void;
+  file?: PDFState;
+  save: Save;
+}) {
+  const [preview, show] = useState("");
+  const [notes, set] = useState(j.notes);
+  const [problem, error] = useState("");
+  const update = (v: object) => save("jobs/" + j.id, "PATCH", v);
+  async function historical() {
+    try {
+      const doc = await api<Resume>("resumes/" + j.submitted);
+      show(await (await import("./pdf")).compile(doc.content));
+    } catch {
+      error("Unable to compile saved resume");
+    }
+  }
+  const external = j.state !== "closed" && j.state !== "stale";
+  return (
+    <section className="panel detail">
+      <div className="row">
+        <button className="plain" onClick={back}>
+          <ChevronLeft />
+          Back
+        </button>
+        <button
+          aria-label="Toggle saved"
+          onClick={() => update({ saved: !j.saved })}
+        >
+          <Bookmark fill={j.saved ? "currentColor" : "none"} />
+        </button>
+      </div>
+      <div className="flex hero">
+        <Initial job={j} />
+        <div>
+          <h2>{j.title}</h2>
+          <p>
+            {j.company} · {j.location || "Location unknown"}
+          </p>
+        </div>
+      </div>
+      <div className="flex wrap">
+        {external && (
+          <a
+            href={j.url}
+            target="_blank"
+            rel="noreferrer"
+            className="button primary"
+          >
+            Open application
+            <ArrowUpRight />
+          </a>
+        )}
+        {file?.url && (
+          <>
+            <button onClick={() => show(file.url!)}>
+              <Eye /> Preview
+            </button>
+            <a
+              className="button"
+              href={file.url}
+              download={j.company + "-resume.pdf"}
+            >
+              <Download />
+              PDF
+            </a>
+          </>
+        )}
+        <button onClick={() => update({ dismissed: !j.dismissed })}>
+          {j.dismissed ? "Restore" : "Dismiss"}
+        </button>
+      </div>
+      <p>
+        {new URL(j.url).hostname} ·{" "}
+        {j.posted
+          ? "Posted " + new Date(j.posted).toLocaleDateString()
+          : "Posting date unknown"}{" "}
+        · Discovered {ago(j.seen)}
+      </p>
+      {j.resume && (
+        <p>
+          {j.resume.content.method} selection ·{" "}
+          {file?.error || (file?.url ? "One page verified" : "Preparing PDF")}
+        </p>
+      )}
+      {preview && (
+        <div className="overlay">
+          <section>
+            <div className="row">
+              <a className="button" href={preview} download="resume.pdf">
+                <Download />
+                Download
+              </a>
+              <button onClick={() => show("")}>
+                <X />
+                Close
+              </button>
+            </div>
+            <iframe title="Resume preview" src={preview} />
+          </section>
+        </div>
+      )}
+      <h3>Why this matched · {j.score}/100</h3>
+      <div className="flex wrap">
+        {j.reasons.map((r) => (
+          <span key={r} className="tag">
+            {r}
+          </span>
+        ))}
+      </div>
+      <h3>Job description</h3>
+      <p className="description">
+        {j.description || "See the official listing for details."}
+      </p>
+      <h3>Application record</h3>
+      <p>Update after you submit on the employer website.</p>
+      <div className="flex wrap">
+        <select
+          aria-label="Application status"
+          value={j.outcome}
+          onChange={(e) =>
+            update({
+              outcome: e.target.value,
+              submitted:
+                e.target.value && !j.outcome && file?.url ? j.resume?.id : null,
+            })
+          }
+        >
+          <option value="">Not applied</option>
+          {["Applied", "Interviewing", "Offer", "Rejected", "Withdrawn"].map(
+            (o) => (
+              <option key={o}>{o}</option>
+            ),
+          )}
+        </select>
+        {j.submitted && (
+          <button onClick={historical}>
+            <FileText />
+            Saved version
+          </button>
+        )}
+      </div>
+      <p>{problem}</p>
+      <textarea
+        placeholder="Private notes"
+        value={notes}
+        onChange={(e) => set(e.target.value)}
+      />
+      <button onClick={() => update({ notes })}>Save notes</button>
+    </section>
+  );
+}
+
+const pages = [
+  "Discover",
+  "Notifications",
+  "Saved",
+  "Applications",
+  "Profile",
+  "Settings",
+];
+const icons = [
+  LayoutGrid,
+  Bell,
+  Bookmark,
+  BriefcaseBusiness,
+  UserRound,
+  Settings2,
+];
+function Dashboard() {
+  const [data, set] = useState<Workspace>();
+  const [error, fail] = useState("");
+  const [page, go] = useState(0);
+  const [focus, select] = useState(0);
+  const [filter, choose] = useState("All");
+  const [query, search] = useState("");
+  const [menu, open] = useState(false);
+  const [loading, busy] = useState(false);
+  const jobs = data?.jobs || [];
+  const pdfs = usePdfs(jobs, focus);
+  const refresh = async () => {
+    busy(true);
+    try {
+      set(await api<Workspace>("workspace"));
+      fail("");
+    } catch (e) {
+      fail(String(e));
+    } finally {
+      busy(false);
+    }
+  };
+  useEffect(() => {
+    refresh();
+    const timer = setInterval(() => {
+      if (!document.hidden) refresh();
+    }, 120000);
+    return () => clearInterval(timer);
+  }, []);
+  const save: Save = async (path, method = "PATCH", body) => {
+    try {
+      await api(path, method, body);
+      await refresh();
+    } catch (e) {
+      fail(String(e));
+      throw e;
+    }
+  };
+  const navigate = (i: number) => {
+    go(i);
+    select(0);
+    choose("All");
+    search("");
+    open(false);
+  };
+  const selected = jobs.find((j) => j.id === focus);
+  const unread = data?.events.filter((e) => !e.read).length || 0;
+  const filters =
+    page === 1
+      ? ["All", "Unread", "Needs review"]
+      : ["All", "Ready to apply", "Processing", "Needs review", "Archived"];
+  const group = (j: Job) =>
+    j.dismissed || ["archive", "closed"].includes(j.state)
+      ? "Archived"
+      : j.state === "review" ||
+          j.state === "stale" ||
+          (j.resume && pdfs[j.resume.id]?.error)
+        ? "Needs review"
+        : j.resume && pdfs[j.resume.id]?.url
+          ? "Ready to apply"
+          : "Processing";
+  const filtered = jobs.filter(
+    (j) =>
+      (page === 2
+        ? j.saved
+        : page === 3
+          ? j.outcome
+          : !j.outcome &&
+            (filter === "All"
+              ? group(j) !== "Archived"
+              : group(j) === filter)) &&
+      (j.title + " " + j.company + " " + j.location)
+        .toLowerCase()
+        .includes(query.toLowerCase()),
+  );
+  return (
+    <div className="shell">
+      <aside className={menu ? "open" : ""}>
+        <Brand />
+        <div className="eyebrow">WORKSPACE</div>
+        {pages.map((p, i) => {
+          const Icon = icons[i];
+          return (
+            <button
+              key={p}
+              className={page === i ? "active" : ""}
+              onClick={() => navigate(i)}
+            >
+              <Icon />
+              {p}
+              {i === 1 && unread > 0 && <b>{unread}</b>}
+            </button>
+          );
+        })}
+        <div className="owner">
+          <UserRound />
+          <span>{data?.profile.name || "Private account"}</span>
+          <button aria-label="Log out" onClick={logout}>
+            <LogOut />
+          </button>
+        </div>
+      </aside>
+      <main>
+        <header>
+          <div className="flex">
+            <button className="mobile" onClick={() => open(!menu)}>
+              {menu ? <X /> : <Menu />}
+            </button>
+            <strong>{pages[page]}</strong>
+          </div>
+          <div className="flex">
+            <small>
+              {data?.synced
+                ? "Synced " + ago(data.synced)
+                : "Awaiting first sync"}
+            </small>
+            <button
+              className="plain"
+              aria-label="Refresh"
+              disabled={loading}
+              onClick={refresh}
+            >
+              <RefreshCw />
+            </button>
+          </div>
+        </header>
+        <article>
+          {error && <div role="alert">{error}</div>}
+          {!data ? (
+            <p>
+              {loading ? "Loading workspace…" : "Check the backend connection."}
+            </p>
+          ) : selected ? (
+            <Detail
+              key={focus}
+              job={selected}
+              back={() => select(0)}
+              save={save}
+              file={selected.resume ? pdfs[selected.resume.id] : undefined}
+            />
+          ) : page === 4 ? (
+            <ProfileEditor data={data} save={save} />
+          ) : page === 5 ? (
+            <Sources data={data} save={save} />
+          ) : (
+            <>
+              <div className="row wrap">
+                <h2>
+                  {
+                    [
+                      "Opportunity radar",
+                      "Notifications",
+                      "Saved roles",
+                      "Applications",
+                    ][page]
+                  }
+                </h2>
+                {page === 1 ? (
+                  <button onClick={() => save("events")}>
+                    <Check />
+                    Mark all read
+                  </button>
+                ) : (
+                  <label className="search">
+                    <Search />
+                    <input
+                      placeholder="Search roles or companies"
+                      value={query}
+                      onChange={(e) => search(e.target.value)}
+                    />
+                  </label>
+                )}
+              </div>
+              {page === 0 && (!data.version || !data.feeds.length) && (
+                <section className="welcome">
+                  <div className="eyebrow">GET STARTED</div>
+                  <h2>Set up your radar</h2>
+                  <p>
+                    Add your verified experience and choose the companies you
+                    want to follow.
+                  </p>
+                  <div className="flex wrap">
+                    <button onClick={() => navigate(4)}>
+                      Build profile <ArrowRight />
+                    </button>
+                    <button onClick={() => navigate(5)}>Add boards</button>
+                  </div>
+                </section>
+              )}
+              {page < 2 && (
+                <div className="tabs">
+                  {filters.map((f) => (
+                    <button
+                      key={f}
+                      className={f === filter ? "current" : ""}
+                      onClick={() => choose(f)}
+                    >
+                      {f}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {page === 1 ? (
+                <section className="list">
+                  {data.events
+                    .filter(
+                      (e) =>
+                        filter === "All" ||
+                        (filter === "Unread"
+                          ? !e.read
+                          : e.label !== "Resume prepared"),
+                    )
+                    .map((e) => {
+                      const j = jobs.find((x) => x.id === e.job_id);
+                      return (
+                        <div
+                          className={"row item " + (!e.read ? "unread" : "")}
+                          key={e.id}
+                        >
+                          <button
+                            className="entry"
+                            onClick={() => {
+                              save("events?key=" + e.id);
+                              select(e.job_id);
+                            }}
+                          >
+                            <Bell />
+                            <div>
+                              <strong>
+                                {e.label} · {j?.company}
+                              </strong>
+                              <p>
+                                {j?.title} · {ago(e.created)}
+                              </p>
+                            </div>
+                          </button>
+                          <button
+                            aria-label="Archive notification"
+                            onClick={() =>
+                              save("events?key=" + e.id + "&archive=true")
+                            }
+                          >
+                            <Archive />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  <Empty />
+                </section>
+              ) : (
+                <section className="list">
+                  {filtered.map((j) => (
+                    <div key={j.id} className="row item">
+                      <button className="entry" onClick={() => select(j.id)}>
+                        <Initial job={j} />
+                        <div>
+                          <strong>{j.title}</strong>
+                          <p>
+                            {j.company} · {j.location || "Unknown location"} ·{" "}
+                            {ago(j.seen)}
+                          </p>
+                          <span className="tag">{j.outcome || group(j)}</span>
+                        </div>
+                        <div className="score">
+                          {j.score}
+                          <small> / 100</small>
+                        </div>
+                      </button>
+                      <button
+                        aria-label="Toggle saved"
+                        onClick={() =>
+                          save("jobs/" + j.id, "PATCH", { saved: !j.saved })
+                        }
+                      >
+                        <Bookmark fill={j.saved ? "currentColor" : "none"} />
+                      </button>
+                    </div>
+                  ))}
+                  <Empty />
+                </section>
+              )}
+            </>
+          )}
+        </article>
+      </main>
+    </div>
+  );
+}
+function Empty() {
+  return (
+    <div className="empty">
+      <Inbox />
+      <h3>Nothing here yet</h3>
+      <p>New items will appear here after your next sync.</p>
+    </div>
+  );
+}
+createRoot(document.getElementById("root")!).render(
+  sessionStorage.getItem("token") ? <Dashboard /> : <Login />,
+);
