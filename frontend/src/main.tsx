@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  Activity,
   ArrowUpRight,
   ArrowRight,
   Bell,
@@ -39,10 +40,7 @@ import "./style.css";
 function Brand() {
   return (
     <div className="brand">
-      <svg viewBox="0 0 40 40" fill="none">
-        <path d="M4 32 20 5l16 27H25l-5-9-5 9z" fill="currentColor" />
-        <circle cx="20" cy="32" r="4" fill="#ff623d" />
-      </svg>
+      <img src="/agogos.svg" width="36" height="36" alt="" />
       agogos
     </div>
   );
@@ -367,6 +365,9 @@ function Dashboard() {
   const [filter, choose] = useState("All");
   const [query, search] = useState("");
   const [menu, open] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [activity, setActivity] = useState(false);
+  const [bucket, setBucket] = useState("Processing");
   const [loading, busy] = useState(false);
   const jobs = data?.jobs || [];
   const pdfs = usePdfs(jobs, focus);
@@ -390,10 +391,10 @@ function Dashboard() {
       () => {
         if (!document.hidden) refresh();
       },
-      processing ? 5000 : 120000,
+      processing || activity ? 5000 : 120000,
     );
     return () => clearInterval(timer);
-  }, [processing]);
+  }, [processing, activity]);
   const save: Save = async (path, method = "PATCH", body) => {
     try {
       await api(path, method, body);
@@ -425,6 +426,12 @@ function Dashboard() {
           "Archived",
         ];
   const group = (j: Job) => status(j, j.resume ? pdfs[j.resume.id] : undefined);
+  const work = jobs.filter((j) => !j.outcome && !j.dismissed);
+  const count = (name: string) => work.filter((j) => group(j) === name).length;
+  const activeCount = count("Processing");
+  const today = new Date().toLocaleDateString("sv-SE", {
+    timeZone: "America/Los_Angeles",
+  });
   const filtered = jobs.filter(
     (j) =>
       (page === 2
@@ -475,6 +482,21 @@ function Dashboard() {
             <strong>{pages[page]}</strong>
           </div>
           <div className="flex">
+            <button
+              className="activity-button"
+              aria-haspopup="dialog"
+              disabled={!data}
+              onClick={() => {
+                open(false);
+                setBucket("Processing");
+                setActivity(true);
+                dialog.current?.showModal();
+                if (!loading) refresh();
+              }}
+            >
+              <Activity />
+              Live activity{activeCount > 0 && <b>{activeCount}</b>}
+            </button>
             <small>
               {data?.synced
                 ? "Synced " + ago(data.synced)
@@ -490,6 +512,106 @@ function Dashboard() {
             </button>
           </div>
         </header>
+        <dialog
+          ref={dialog}
+          className="activity"
+          aria-labelledby="activity-heading"
+          onClose={() => setActivity(false)}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) dialog.current?.close();
+          }}
+        >
+          {data && activity && (
+            <div>
+              <div className="row">
+                <h2 id="activity-heading">Live activity</h2>
+                <button
+                  className="plain"
+                  aria-label="Close activity"
+                  onClick={() => dialog.current?.close()}
+                >
+                  <X />
+                </button>
+              </div>
+              <p>
+                {data.synced
+                  ? "Last sync · " + ago(data.synced)
+                  : "Awaiting first sync"}{" "}
+                · Refreshes every 5 seconds
+              </p>
+              {error && (
+                <div role="alert">
+                  Refresh failed. Showing the last available data.
+                </div>
+              )}
+              <div className="buckets">
+                {["Processing", "Queued", "Ready to apply"].map((name) => (
+                  <button
+                    key={name}
+                    aria-pressed={bucket === name}
+                    onClick={() => setBucket(name)}
+                  >
+                    <strong>{count(name)}</strong>
+                    {name === "Ready to apply" ? "Ready" : name}
+                  </button>
+                ))}
+              </div>
+              <div className="activity-list">
+                {work
+                  .filter((j) => group(j) === bucket)
+                  .map((j) => (
+                    <div className="flex" key={j.id}>
+                      <Initial job={j} />
+                      <div>
+                        <strong>
+                          {j.company} · {j.title}
+                        </strong>
+                        <small>
+                          {bucket === "Ready to apply"
+                            ? "One-page PDF verified"
+                            : bucket === "Processing"
+                              ? j.resume
+                                ? "Compiling and checking PDF"
+                                : "Verifying listing and preparing resume"
+                              : j.resume
+                                ? "Waiting for PDF compilation"
+                                : j.state === "pending"
+                                  ? "Waiting for matching"
+                                  : "Waiting for resume preparation"}
+                        </small>
+                      </div>
+                    </div>
+                  ))}
+                {!count(bucket) && (
+                  <p>
+                    {bucket === "Processing"
+                      ? "Nothing is processing right now."
+                      : bucket === "Queued"
+                        ? "The queue is empty."
+                        : "No verified PDFs yet."}
+                  </p>
+                )}
+              </div>
+              {count("Awaiting profile") > 0 && (
+                <p>
+                  {count("Awaiting profile")} openings are waiting for your
+                  master profile.
+                </p>
+              )}
+              <div className="row usage">
+                <strong>Gemini today</strong>
+                <span>
+                  {data.limit
+                    ? (data.quota.day === today ? data.quota.used || 0 : 0) +
+                      " / " +
+                      data.limit +
+                      " requests"
+                    : "Local selection only"}
+                </span>
+              </div>
+            </div>
+          )}
+        </dialog>
         <article>
           {error && <div role="alert">{error}</div>}
           {!data ? (

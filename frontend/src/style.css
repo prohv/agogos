@@ -94,9 +94,95 @@ svg {
   letter-spacing: -1.6px;
   gap: 7px;
 }
-.brand svg {
-  width: 36px;
-  height: 36px;
+.activity-button b {
+  background: #dff4ea;
+  color: #116844;
+  border-radius: 12px;
+  padding: 2px 6px;
+}
+.activity {
+  width: min(490px, 94vw);
+  border: none;
+  border-radius: 18px;
+  color: var(--ink);
+  padding: 0;
+  max-height: 88dvh;
+  box-shadow: 0 24px 80px #10254138;
+}
+.activity::backdrop {
+  background: #10254166;
+  backdrop-filter: blur(3px);
+}
+.activity > div {
+  padding: clamp(16px, 4vw, 26px);
+}
+.activity h2 {
+  font-size: 24px;
+}
+.activity p,
+.usage {
+  font-size: 13px;
+}
+.buckets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.buckets button {
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  padding: 12px 3px;
+}
+.buckets strong {
+  font-size: 22px;
+}
+.buckets button[aria-pressed="true"] {
+  background: var(--ink);
+  color: white;
+  border-color: var(--ink);
+}
+.activity-list {
+  max-height: 36dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 14px 0;
+}
+.activity-list > div {
+  padding: 12px 0;
+  overflow-wrap: anywhere;
+}
+.activity-list > div + div,
+.usage {
+  border-top: 1px solid var(--line);
+}
+.activity-list small {
+  display: block;
+  margin-top: 4px;
+}
+.activity-list p {
+  text-align: center;
+  padding: 18px 0;
+}
+.usage {
+  padding-top: 16px;
+}
+@media (max-width: 680px) {
+  header small {
+    display: none;
+  }
+  .activity-button {
+    padding: 9px;
+    gap: 5px;
+  }
+  header .flex {
+    gap: 4px;
+  }
+}
+@media (max-width: 400px) {
+  header strong {
+    display: none;
+  }
 }
 h1,
 h2,
