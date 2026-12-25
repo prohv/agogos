@@ -134,7 +134,7 @@ def verify(job):
         return response.status_code == 200
 
 
-def process():
+def process(lease):
     with Session.begin() as db:
         profile = latest(db)
         if not profile:
@@ -172,6 +172,20 @@ def process():
         if adjacent:
             jobs[2] = adjacent
     jobs = jobs[:3]
+    if not jobs:
+        return
+    # Commit the active batch before waiting on external services.
+    with Session.begin() as db:
+        if (
+            db.get(Control, 1, with_for_update=True).lease != lease
+            or latest(db).id != profile.id
+        ):
+            return
+        db.execute(
+            update(Job)
+            .where(Job.id.in_([j.id for j in jobs]), Job.state == "prepare")
+            .values(state="processing")
+        )
     live = []
     for j in jobs:
         try:
@@ -181,13 +195,17 @@ def process():
             pass
     picks = rank_batch(live, p)
     with Session.begin() as db:
-        if latest(db).id != profile.id:
+        if (
+            db.get(Control, 1, with_for_update=True).lease != lease
+            or latest(db).id != profile.id
+        ):
             return
         for old in jobs:
             job = db.get(Job, old.id, with_for_update=True)
-            if job.state != "prepare" or job.revision != old.revision:
+            if job.state != "processing" or job.revision != old.revision:
                 continue
             if old not in live:
+                job.state = "prepare"
                 job.attempts += 1
                 job.next_attempt = now() + 600 * job.attempts
                 if job.attempts >= 3:
@@ -220,6 +238,8 @@ def tick():
             .values(lease=lease)
         ).rowcount:
             return {"busy": True}
+        # The previous worker may have stopped before releasing its lease.
+        db.execute(update(Job).where(Job.state == "processing").values(state="prepare"))
     try:
         with Session() as db:
             keys = list(
@@ -251,10 +271,15 @@ def tick():
                     feed = db.get(Feed, key)
                     feed.checked = now()
                     feed.error = type(exc).__name__
-        process()
+        process(lease)
         with Session.begin() as db:
             db.get(Control, 1).synced = now()
         return {"ok": True}
     finally:
         with Session.begin() as db:
-            db.execute(update(Control).where(Control.lease == lease).values(lease=0))
+            if db.execute(
+                update(Control).where(Control.lease == lease).values(lease=0)
+            ).rowcount:
+                db.execute(
+                    update(Job).where(Job.state == "processing").values(state="prepare")
+                )

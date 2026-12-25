@@ -112,7 +112,18 @@ function Login() {
   );
 }
 
-type PDFState = { url?: string; error?: string };
+type PDFState = { url?: string; error?: string; active?: boolean };
+
+function status(job: Job, file?: PDFState) {
+  if (job.dismissed || ["archive", "closed"].includes(job.state))
+    return "Archived";
+  if (job.state === "awaiting_profile") return "Awaiting profile";
+  if (["review", "stale"].includes(job.state) || file?.error)
+    return "Needs review";
+  if (file?.url) return "Ready to apply";
+  if (job.state === "processing" || file?.active) return "Processing";
+  return "Queued";
+}
 function usePdfs(jobs: Job[], focus: number) {
   const [pdfs, set] = useState<Record<number, PDFState>>({});
   const busy = useRef(false);
@@ -123,6 +134,7 @@ function usePdfs(jobs: Job[], focus: number) {
   useEffect(() => {
     if (!next || busy.current) return;
     busy.current = true;
+    set((prev) => ({ ...prev, [next.id]: { active: true } }));
     import("./pdf")
       .then((m) => m.compile(next.content))
       .then((url) => ({ url }))
@@ -234,7 +246,12 @@ function Detail({
       {j.resume && (
         <p>
           {j.resume.content.method} selection ·{" "}
-          {file?.error || (file?.url ? "One page verified" : "Preparing PDF")}
+          {file?.error ||
+            (file?.url
+              ? "One page verified"
+              : file?.active
+                ? "Preparing PDF"
+                : "PDF queued")}
         </p>
       )}
       {preview && (
@@ -254,7 +271,19 @@ function Detail({
           </section>
         </div>
       )}
-      <h3>Why this matched · {j.score}/100</h3>
+      <h3>
+        {j.reasons.length
+          ? "Why this matched · " + j.score + "/100"
+          : status(j, file)}
+      </h3>
+      {j.state === "awaiting_profile" && (
+        <p>Save your master profile to start matching on the next sync.</p>
+      )}
+      {j.state === "pending" && <p>Waiting for the next matching batch.</p>}
+      {j.state === "prepare" && <p>Queued for resume preparation.</p>}
+      {j.state === "processing" && (
+        <p>Verifying the listing and preparing your resume.</p>
+      )}
       {j.state === "review" && !j.dismissed && !j.outcome && (
         <button
           onClick={() =>
@@ -352,13 +381,19 @@ function Dashboard() {
       busy(false);
     }
   };
+  const processing = jobs.some((j) => j.state === "processing");
   useEffect(() => {
     refresh();
-    const timer = setInterval(() => {
-      if (!document.hidden) refresh();
-    }, 120000);
-    return () => clearInterval(timer);
   }, []);
+  useEffect(() => {
+    const timer = setInterval(
+      () => {
+        if (!document.hidden) refresh();
+      },
+      processing ? 5000 : 120000,
+    );
+    return () => clearInterval(timer);
+  }, [processing]);
   const save: Save = async (path, method = "PATCH", body) => {
     try {
       await api(path, method, body);
@@ -380,17 +415,16 @@ function Dashboard() {
   const filters =
     page === 1
       ? ["All", "Unread", "Needs review"]
-      : ["All", "Ready to apply", "Processing", "Needs review", "Archived"];
-  const group = (j: Job) =>
-    j.dismissed || ["archive", "closed"].includes(j.state)
-      ? "Archived"
-      : j.state === "review" ||
-          j.state === "stale" ||
-          (j.resume && pdfs[j.resume.id]?.error)
-        ? "Needs review"
-        : j.resume && pdfs[j.resume.id]?.url
-          ? "Ready to apply"
-          : "Processing";
+      : [
+          "All",
+          "Ready to apply",
+          ...(data?.version ? [] : ["Awaiting profile"]),
+          "Queued",
+          "Processing",
+          "Needs review",
+          "Archived",
+        ];
+  const group = (j: Job) => status(j, j.resume ? pdfs[j.resume.id] : undefined);
   const filtered = jobs.filter(
     (j) =>
       (page === 2
@@ -593,10 +627,12 @@ function Dashboard() {
                           </p>
                           <span className="tag">{j.outcome || group(j)}</span>
                         </div>
-                        <div className="score">
-                          {j.score}
-                          <small> / 100</small>
-                        </div>
+                        {j.reasons.length > 0 && (
+                          <div className="score">
+                            {j.score}
+                            <small> / 100</small>
+                          </div>
+                        )}
                       </button>
                       <button
                         aria-label="Toggle saved"

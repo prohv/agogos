@@ -64,6 +64,42 @@ def harness(tmp_path, monkeypatch):
         yield client, sessions
 
 
+def test_only_active_batch_is_processing(harness, monkeypatch):
+    client, sessions = harness
+    client.headers["Authorization"] = "Bearer " + auth.tokens.dumps("owner")
+    client.put("/api/feed", json={"key": KEY})
+    monkeypatch.setattr(
+        pipeline,
+        "fetch",
+        lambda key: list(
+            normalize(key, {"jobs": [{**ROW, "id": i} for i in range(5)]})
+        ),
+    )
+
+    def states():
+        return [j["state"] for j in client.get("/api/workspace").json()["jobs"]]
+
+    pipeline.tick()
+    assert states() == ["awaiting_profile"] * 5
+    client.put("/api/profile?version=0", json=PROFILE)
+    assert states() == ["pending"] * 5
+
+    def check_batch(jobs, profile):
+        active = states()
+        assert active.count("processing") == 3
+        assert active.count("prepare") == 2
+        raise RuntimeError("worker interrupted")
+
+    monkeypatch.setattr(pipeline, "rank_batch", check_batch)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        pipeline.tick()
+    assert states() == ["prepare"] * 5
+    monkeypatch.setattr(pipeline, "rank_batch", lambda jobs, p: {})
+    pipeline.tick()
+    assert states().count("ready") == 3
+    assert states().count("prepare") == 2
+
+
 def test_owner_and_cron_are_separate(harness):
     client, _ = harness
     assert client.get("/api/workspace").status_code in (401, 403)

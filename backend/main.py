@@ -34,6 +34,10 @@ def workspace(db=Depends(connection)):
         row = jsonable_encoder(j)
         if j.state != "closed" and (j.misses or now() - j.verified > 86400):
             row["state"] = "stale"
+        elif j.state == "pending" and not profile:
+            row["state"] = "awaiting_profile"
+        elif j.state == "processing" and control.lease <= now():
+            row["state"] = "prepare"
         rows.append(row)
     docs = {}
     if profile:
