@@ -11,7 +11,7 @@ from db import Control, Event, Feed, Job, Profile, Resume, now
 from db import settings as cfg
 from discovery import parse_key
 from matching import ProfileData, candidates
-from pipeline import MODEL, latest, tick
+from pipeline import MODEL, latest, match_pending, tick
 
 api = APIRouter(prefix="/api", dependencies=[Depends(owner)])
 
@@ -32,14 +32,16 @@ def workspace(db=Depends(connection)):
     rows = []
     for j in db.scalars(
         select(Job)
-        .where(Job.state != "outside")
+        .where(
+            profile is not None,
+            Job.state != "outside",
+            (Job.score > 0) | Job.saved | (Job.outcome != ""),
+        )
         .order_by(Job.score.desc(), Job.seen.desc())
     ):
         row = jsonable_encoder(j)
         if j.state != "closed" and (j.misses or now() - j.verified > 86400):
             row["state"] = "stale"
-        elif j.state == "pending" and not profile:
-            row["state"] = "awaiting_profile"
         elif j.state == "processing" and control.lease <= now():
             row["state"] = "prepare"
         rows.append(row)
@@ -64,6 +66,8 @@ def workspace(db=Depends(connection)):
                 .join(Job)
                 .where(
                     ~Event.archived,
+                    profile is not None,
+                    Job.score > 0,
                     ~Job.dismissed,
                     Job.state.in_(["ready", "review"]),
                     Job.misses == 0,
@@ -107,6 +111,7 @@ def save_profile(profile: ProfileData, version: int, db=Depends(connection)):
         .values(state="pending", attempts=0, next_attempt=0, score=0, reasons=[])
     )
     db.execute(update(Event).values(archived=True))
+    match_pending(db, profile)
     return {"changed": True}
 
 

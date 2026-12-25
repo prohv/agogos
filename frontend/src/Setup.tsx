@@ -82,7 +82,7 @@ export function ProfileEditor({ data, save }: Props) {
         e.preventDefault();
         note("");
         await save("profile?version=" + data.version, "PUT", p);
-        note("Profile saved. Matches will refresh on the next sync.");
+        note("Profile saved. Your matches have been updated.");
       }}
     >
       <div className="row wrap">

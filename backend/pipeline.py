@@ -134,21 +134,25 @@ def verify(job):
         return response.status_code == 200
 
 
+def match_pending(db, p):
+    pending = (
+        select(Job)
+        .where(Job.state == "pending", ~Job.dismissed, Job.outcome == "")
+        .limit(300)
+    )
+    for job in db.scalars(pending):
+        job.state, job.score, job.reasons = evaluate(job, p)
+        if job.state == "review":
+            db.add(Event(job_id=job.id, label="Needs review"))
+
+
 def process(lease):
     with Session.begin() as db:
         profile = latest(db)
         if not profile:
             return
         p = ProfileData(**profile.data)
-        pending = (
-            select(Job)
-            .where(Job.state == "pending", Job.dismissed.is_(False), Job.outcome == "")
-            .limit(300)
-        )
-        for job in db.scalars(pending):
-            job.state, job.score, job.reasons = evaluate(job, p)
-            if job.state == "review":
-                db.add(Event(job_id=job.id, label="Needs review"))
+        match_pending(db, p)
         jobs = list(
             db.scalars(
                 select(Job)

@@ -115,7 +115,6 @@ type PDFState = { url?: string; error?: string; active?: boolean };
 function status(job: Job, file?: PDFState) {
   if (job.dismissed || ["archive", "closed"].includes(job.state))
     return "Archived";
-  if (job.state === "awaiting_profile") return "Awaiting profile";
   if (["review", "stale"].includes(job.state) || file?.error)
     return "Needs review";
   if (file?.url) return "Ready to apply";
@@ -274,9 +273,6 @@ function Detail({
           ? "Why this matched · " + j.score + "/100"
           : status(j, file)}
       </h3>
-      {j.state === "awaiting_profile" && (
-        <p>Save your master profile to start matching on the next sync.</p>
-      )}
       {j.state === "pending" && <p>Waiting for the next matching batch.</p>}
       {j.state === "prepare" && <p>Queued for resume preparation.</p>}
       {j.state === "processing" && (
@@ -419,7 +415,6 @@ function Dashboard() {
       : [
           "All",
           "Ready to apply",
-          ...(data?.version ? [] : ["Awaiting profile"]),
           "Queued",
           "Processing",
           "Needs review",
@@ -592,11 +587,8 @@ function Dashboard() {
                   </p>
                 )}
               </div>
-              {count("Awaiting profile") > 0 && (
-                <p>
-                  {count("Awaiting profile")} openings are waiting for your
-                  master profile.
-                </p>
+              {!data.version && (
+                <p>Save your master profile to start matching.</p>
               )}
               <div className="row usage">
                 <strong>Gemini today</strong>
@@ -664,8 +656,8 @@ function Dashboard() {
                   <div className="eyebrow">GET STARTED</div>
                   <h2>Set up your radar</h2>
                   <p>
-                    Add your verified experience and choose the companies you
-                    want to follow.
+                    Add your target roles, skills and verified projects. Only
+                    matching internships in India will appear here.
                   </p>
                   <div className="flex wrap">
                     <button onClick={() => navigate(4)}>
@@ -675,7 +667,7 @@ function Dashboard() {
                   </div>
                 </section>
               )}
-              {page < 2 && (
+              {(page === 1 || (page === 0 && data.version > 0)) && (
                 <div className="tabs">
                   {filters.map((f) => (
                     <button
@@ -735,7 +727,7 @@ function Dashboard() {
                     })}
                   <Empty />
                 </section>
-              ) : (
+              ) : page === 0 && !data.version ? null : (
                 <section className="list">
                   {filtered.map((j) => (
                     <div key={j.id} className="row item">

@@ -80,9 +80,9 @@ def test_only_active_batch_is_processing(harness, monkeypatch):
         return [j["state"] for j in client.get("/api/workspace").json()["jobs"]]
 
     pipeline.tick()
-    assert states() == ["awaiting_profile"] * 5
+    assert states() == []
     client.put("/api/profile?version=0", json=PROFILE)
-    assert states() == ["pending"] * 5
+    assert states() == ["prepare"] * 5
 
     def check_batch(jobs, profile):
         active = states()
@@ -98,6 +98,32 @@ def test_only_active_batch_is_processing(harness, monkeypatch):
     pipeline.tick()
     assert states().count("ready") == 3
     assert states().count("prepare") == 2
+
+
+def test_profile_filters_cached_jobs_without_waiting_for_cron(harness, monkeypatch):
+    client, _ = harness
+    client.headers["Authorization"] = "Bearer " + auth.tokens.dumps("owner")
+    client.put("/api/feed", json={"key": KEY})
+    rows = [
+        {**ROW, "id": i, "title": title}
+        for i, title in enumerate(
+            ["Software Engineer Intern", "Talent Acquisition Intern", "Platform Intern"]
+        )
+    ]
+    monkeypatch.setattr(
+        pipeline, "fetch", lambda key: list(normalize(key, {"jobs": rows}))
+    )
+    pipeline.tick()
+    assert not client.get("/api/workspace").json()["jobs"]
+    client.put("/api/profile?version=0", json=PROFILE)
+    assert {j["title"] for j in client.get("/api/workspace").json()["jobs"]} == {
+        "Software Engineer Intern",
+        "Platform Intern",
+    }
+    client.put(
+        "/api/profile?version=1", json={**PROFILE, "roles": ["design"], "skills": []}
+    )
+    assert not client.get("/api/workspace").json()["jobs"]
 
 
 def test_owner_and_cron_are_separate(harness):

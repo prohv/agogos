@@ -88,15 +88,23 @@ def evaluate(job, p):
         text,
     ):
         gaps.append("Confirm mandatory qualifications")
-    direct = any(contains(title, x) for x in p.roles)
-    related = any(contains(text, x) for x in p.roles)
+
+    def role_name(value):
+        return re.sub(r"\bengineering\b", "engineer", value.lower().replace("-", " "))
+
+    direct = any(contains(role_name(title), role_name(x)) for x in p.roles)
     skills = [s for s in dict.fromkeys(p.skills) if contains(text, s)]
     evidence = sorted(
         [(sum(contains(text, t) for t in c.tags), c) for c in p.claims if c.approved],
         key=lambda pair: -pair[0],
     )
     matches = [c for n, c in evidence if n]
-    if not (related or len(skills) >= 2 and matches):
+    # Recruiting and sales ads often mention the engineering teams they support.
+    unrelated = re.search(
+        r"\b(hr|talent acquisition|recruit\w*|sales|marketing|business development|people operations|business growth)\b",
+        title,
+    )
+    if not direct and (unrelated or len(skills) < 2 or not matches):
         return "archive", 0, ["Outside target roles"]
     if not matches or not p.name or not p.contact or not p.education:
         gaps.append("Complete profile and approve relevant evidence")
