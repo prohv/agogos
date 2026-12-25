@@ -21,6 +21,51 @@ BOARDS = {
     ),
 }
 
+INDIA = re.compile(
+    r"\b(?:india|bengaluru|bangalore|gurugram|gurgaon|mumbai|hyderabad|chennai|pune|"
+    r"noida|delhi|kolkata|ahmedabad|jaipur|kochi|cochin|indore|coimbatore|chandigarh|"
+    r"mohali|thiruvananthapuram|trivandrum|mysuru|mysore|nagpur|surat|bhubaneswar|"
+    r"karnataka|maharashtra|telangana|tamil nadu|kerala|gujarat|uttar pradesh|haryana|"
+    r"rajasthan|madhya pradesh|west bengal|andhra pradesh|goa|odisha|lucknow|vadodara)\b",
+    re.I,
+)
+
+
+def india_location(row):
+    """Require positive location evidence. Remote alone gives no country."""
+    categories = row.get("categories") or {}
+    primary = row.get("location") or categories.get("location") or ""
+    if isinstance(primary, dict):
+        primary = primary.get("name") or ""
+    address = (row.get("address") or {}).get("postalAddress") or {}
+    country = row.get("country") or address.get("addressCountry") or ""
+    options = [(primary, country)]
+    options.extend((loc, "") for loc in categories.get("allLocations") or [])
+    for extra in row.get("secondaryLocations") or []:
+        postal = (extra.get("address") or {}).get("postalAddress") or {}
+        options.append(
+            (extra.get("location") or "", postal.get("addressCountry") or "")
+        )
+    for name, code in options:
+        if code and code.lower() not in ("india", "in", "ind"):
+            continue
+        if not (code or INDIA.search(name) or name == "IN"):
+            continue
+        label = (
+            name
+            if re.search(r"\bindia\b", name, re.I)
+            else ", ".join(x for x in [name, "India"] if x)
+        )
+        mode = row.get("workplaceType") or ("Remote" if row.get("isRemote") else "")
+        if (
+            mode
+            and mode.lower() not in ("unspecified", "unknown")
+            and mode.lower() not in label.lower()
+        ):
+            label += " · " + mode
+        return label
+    return None
+
 
 def parse_key(key):
     provider, _, slug = key.partition(":")
@@ -76,7 +121,9 @@ def normalize(key, data):
             url = f"https://job-boards.greenhouse.io/{slug}/jobs/{row['id']}"
         if not url or not trusted(url, provider):
             continue
-        location = row.get("location") or row.get("categories", {}).get("location", "")
+        location = india_location(row)
+        if not location:
+            continue
         description = (
             row.get("content")
             or row.get("descriptionPlain")
@@ -98,7 +145,7 @@ def normalize(key, data):
         fields = dict(
             company=row.get("company_name") or slug,
             title=title,
-            location=location["name"] if isinstance(location, dict) else location,
+            location=location,
             url=url,
             description=clean(description),
             posted=posted,
@@ -133,7 +180,7 @@ def sync(db, feed, rows):
         if not job:
             db.add(Job(feed=feed.key, **fields))
             continue
-        if job.revision != fields["revision"] or job.state == "closed":
+        if job.revision != fields["revision"] or job.state in ("closed", "outside"):
             db.execute(
                 update(Event).where(Event.job_id == job.id).values(archived=True)
             )
@@ -144,6 +191,8 @@ def sync(db, feed, rows):
         job.verified = now()
         job.misses = 0
     for job in previous.values():
+        if job.state == "outside":
+            continue
         job.misses += 1
         if job.misses >= 2:
             job.state = "closed"

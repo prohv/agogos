@@ -33,7 +33,7 @@ class ProfileData(BaseModel):
         "cloud security",
         "cybersecurity",
     ]
-    locations: list[str] = []
+    locations: list[str] = ["India"]
     exclusions: list[str] = []
     authorization: list[str] = []
     skills: list[str] = []

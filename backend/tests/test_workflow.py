@@ -233,6 +233,31 @@ def test_confirm_resumes_after_review(harness):
     assert len(data["events"]) == 1
 
 
+@pytest.mark.parametrize(
+    "location",
+    ["Remote", "Remote - US", "Indianapolis, IN", "Singapore", "Hybrid", "London, UK"],
+)
+def test_exclude_unconfirmed_locations(location):
+    assert not list(normalize(KEY, {"jobs": [{**ROW, "location": {"name": location}}]}))
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"location": "Bengaluru", "workplaceType": "onsite"},
+        {"location": "Remote - India"},
+        {"location": "Remote", "country": "IN"},
+        {"location": "Mumbai", "workplaceType": "hybrid"},
+        {"location": "London", "secondaryLocations": [{"location": "Gurugram"}]},
+        {"location": "Boston", "categories": {"allLocations": ["Boston", "Pune"]}},
+    ],
+)
+def test_india_modes(fields):
+    row = next(normalize(KEY, {"jobs": [{**ROW, **fields}]}))
+    assert "India" in row["location"]
+    assert evaluate(Job(**row), ProfileData(**PROFILE))[0] == "prepare"
+
+
 def test_sources():
     for k in ["lever:../../", "greenhouse:", "ashby:https://example.org"]:
         with pytest.raises(ValueError):

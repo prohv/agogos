@@ -636,7 +636,7 @@ function Dashboard() {
                 <h2>
                   {
                     [
-                      "Opportunity radar",
+                      "Internships in India",
                       "Notifications",
                       "Saved roles",
                       "Applications",

@@ -133,7 +133,7 @@ export function ProfileEditor({ data, save }: Props) {
               [
                 "Verified skills",
                 "Target roles",
-                "Preferred locations",
+                "Preferred locations within India",
                 "Authorized locations",
                 "Exclude keywords",
               ][i]
@@ -302,14 +302,16 @@ export function Sources({ data, save }: Props) {
           <Radio /> Company boards
         </h3>
         <p>
-          Use the company slug from an official board or add a suggested source.
+          Only openings with an Indian location are imported. Remote, hybrid and
+          on-site roles are included.
         </p>
         <div className="flex wrap">
           {[
-            "greenhouse:stripe",
-            "greenhouse:cloudflare",
-            "lever:palantir",
-            "ashby:ramp",
+            "greenhouse:rubrik",
+            "greenhouse:cloudsek",
+            "lever:paytm",
+            "lever:fampay",
+            "greenhouse:towerresearchcapital",
           ]
             .filter((k) => !data.feeds.some((f) => f.key === k))
             .map((k) => (

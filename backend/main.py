@@ -30,7 +30,11 @@ def workspace(db=Depends(connection)):
     control = db.get(Control, 1)
     profile = latest(db)
     rows = []
-    for j in db.scalars(select(Job).order_by(Job.score.desc(), Job.seen.desc())):
+    for j in db.scalars(
+        select(Job)
+        .where(Job.state != "outside")
+        .order_by(Job.score.desc(), Job.seen.desc())
+    ):
         row = jsonable_encoder(j)
         if j.state != "closed" and (j.misses or now() - j.verified > 86400):
             row["state"] = "stale"
@@ -99,7 +103,7 @@ def save_profile(profile: ProfileData, version: int, db=Depends(connection)):
     db.add(Profile(data=data))
     db.execute(
         update(Job)
-        .where(Job.state != "closed", Job.outcome == "")
+        .where(Job.state.not_in(["closed", "outside"]), Job.outcome == "")
         .values(state="pending", attempts=0, next_attempt=0, score=0, reasons=[])
     )
     db.execute(update(Event).values(archived=True))
