@@ -37,6 +37,7 @@ export type Job = {
   title: string;
   company: string;
   location: string;
+  mode: string;
   description: string;
   score: number;
   revision: string;
@@ -72,6 +73,7 @@ export type Workspace = {
     read: boolean;
   }[];
   feeds: Feed[];
+  discovery?: { groups: Record<string, string[]>; limit: number; used: number };
   synced: number;
   quota: { used?: number; pause?: number; day?: string };
   limit: number;

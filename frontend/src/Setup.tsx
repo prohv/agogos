@@ -52,6 +52,27 @@ export function ProfileEditor({ data, save }: Props) {
     set({ ...p, claims: [...claims, ...p.claims] });
   const [library, openLibrary] = useState(false);
   const [imports, bump] = useState(0);
+  const [bulk, setBulk] = useState(new Set<string>());
+  const drafts = p.claims.filter((c) => !c.approved);
+  function approveAll() {
+    setBulk(new Set(drafts.map((c) => c.id)));
+    set({
+      ...p,
+      claims: p.claims.map((c) =>
+        c.approved ? c : { ...c, approved: true, public: false },
+      ),
+    });
+    note("");
+  }
+  function undoApproval() {
+    set({
+      ...p,
+      claims: p.claims.map((c) =>
+        bulk.has(c.id) ? { ...c, approved: false, public: false } : c,
+      ),
+    });
+    setBulk(new Set());
+  }
   return (
     <form
       onChange={() => note("")}
@@ -62,7 +83,10 @@ export function ProfileEditor({ data, save }: Props) {
         note("");
         const ok = await save("profile?version=" + data.version, "PUT", p);
         setSaving(false);
-        if (ok) note("Profile saved. Your matches have been updated.");
+        if (ok) {
+          setBulk(new Set());
+          note("Profile saved. Your matches have been updated.");
+        }
       }}
     >
       <fieldset className="profile-form" disabled={saving}>
@@ -159,6 +183,32 @@ export function ProfileEditor({ data, save }: Props) {
           </section>
         </div>
         <div hidden={!library} onInvalidCapture={() => openLibrary(true)}>
+          {p.claims.length > 0 && (
+            <div className="row wrap">
+              <p role="status">
+                {p.claims.length - drafts.length} of {p.claims.length} approved
+                · Gemini sharing stays separate.
+              </p>
+              <div className="flex wrap">
+                {bulk.size > 0 && (
+                  <button type="button" onClick={undoApproval}>
+                    Undo bulk approval
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={!drafts.length}
+                  onClick={approveAll}
+                >
+                  <Check />
+                  {drafts.length
+                    ? "Approve all (" + drafts.length + ")"
+                    : "All approved"}
+                </button>
+              </div>
+            </div>
+          )}
           <EvidenceImport
             claims={p.claims}
             apply={(claims) => {
@@ -322,6 +372,13 @@ export function ProfileEditor({ data, save }: Props) {
 export function Sources({ data, save }: Props) {
   const [key, set] = useState("");
   const [pending, working] = useState("");
+  const [query, filterBoards] = useState("");
+  const [size, show] = useState(20);
+  const boards = data.feeds.filter((f) => !f.key.startsWith("network:"));
+  const filtered = boards.filter((f) =>
+    f.key.toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const discovery = data.discovery;
   async function change(board: string, enabled = true) {
     working(board);
     const ok = await save("feed", "PUT", { key: board, enabled });
@@ -352,6 +409,73 @@ export function Sources({ data, save }: Props) {
           Gemini. Matching skills and role keywords also go to Gemini. Keep
           personal details out of these fields.
         </p>
+      </section>
+      <section className="panel">
+        <h3>
+          <Radio /> Startup discovery
+        </h3>
+        <p>
+          All matches with approved evidence enter résumé preparation
+          automatically. Check third-party listings under Leads before applying.
+        </p>
+        {Object.entries({
+          "network:yc": "Y Combinator · India startups",
+          "network:india": "Dreamwork & InternScan · India",
+          "network:himalayas": "Himalayas · remote India",
+          "network:hasjob": "Hasjob · Indian tech",
+          "network:employers": "Expand employer watchlist daily",
+          "network:search": "Tavily · targeted web search",
+        }).map(([id, label]) => {
+          const feed = data.feeds.find((f) => f.key === id);
+          const locked = id === "network:search" && !discovery?.limit;
+          return (
+            <div key={id} className="row line">
+              <div>
+                <strong>{label}</strong>
+                <p>
+                  {locked
+                    ? "Set TAVILY_API_KEY on the backend to unlock"
+                    : feed?.error ||
+                      (feed?.success
+                        ? "Last success · " + ago(feed.success)
+                        : feed?.enabled
+                          ? "Awaiting next sync"
+                          : "Off")}
+                </p>
+              </div>
+              <button
+                disabled={!!pending || (locked && !feed?.enabled)}
+                aria-busy={pending === id}
+                onClick={() => change(id, !feed?.enabled)}
+              >
+                {feed?.enabled ? "Pause" : "Enable"}
+              </button>
+            </div>
+          );
+        })}
+        {discovery && (
+          <details>
+            <summary>
+              Search targets · {Object.keys(discovery.groups).length} groups
+            </summary>
+            <p>
+              When enabled, one basic search per hour sends a role keyword and
+              India location terms to Tavily. Use a dedicated free account with
+              pay-as-you-go off.
+            </p>
+            {!!discovery.limit && (
+              <p>
+                {discovery.used} / {discovery.limit} monthly searches
+              </p>
+            )}
+            {Object.entries(discovery.groups).map(([name, domains]) => (
+              <p key={name}>
+                <strong>{name}</strong> · {domains.join(", ")}
+              </p>
+            ))}
+          </details>
+        )}
+        <p>Pausing expansion keeps previously added boards on the watchlist.</p>
       </section>
       <section className="panel">
         <h3>
@@ -407,11 +531,30 @@ export function Sources({ data, save }: Props) {
             Add
           </button>
         </form>
-        {data.feeds.map((f) => (
+        <p>
+          {boards.filter((f) => f.enabled).length} enabled ·{" "}
+          {boards.filter((f) => f.success && !f.error).length} responding ·{" "}
+          {boards.filter((f) => f.error).length} errors
+        </p>
+        <input
+          type="search"
+          placeholder="Find a company board"
+          value={query}
+          onChange={(e) => {
+            filterBoards(e.target.value);
+            show(20);
+          }}
+        />
+        {filtered.slice(0, size).map((f) => (
           <div className="row line" key={f.key}>
             <div>
               <strong>{f.key}</strong>
-              <p>{f.error || "Last success · " + ago(f.success)}</p>
+              <p>
+                {f.error ||
+                  (f.success
+                    ? "Last success · " + ago(f.success)
+                    : "Not checked yet")}
+              </p>
             </div>
             <button
               disabled={!!pending}
@@ -422,6 +565,11 @@ export function Sources({ data, save }: Props) {
             </button>
           </div>
         ))}
+        {filtered.length > size && (
+          <button onClick={() => show(size + 30)}>
+            Show more boards ({filtered.length - size} remaining)
+          </button>
+        )}
       </section>
     </>
   );

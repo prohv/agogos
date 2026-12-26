@@ -115,8 +115,11 @@ type PDFState = { url?: string; error?: string; active?: boolean };
 function status(job: Job, file?: PDFState) {
   if (job.dismissed || ["archive", "closed"].includes(job.state))
     return "Archived";
-  if (["review", "stale"].includes(job.state) || file?.error)
-    return "Needs review";
+  if (job.state === "lead") return "Lead";
+  if (file?.error) return "PDF failed";
+  if (job.state === "incomplete") return "Profile incomplete";
+  if (job.state === "stale" || job.state === "unavailable")
+    return "Link unavailable";
   if (file?.url) return "Ready to apply";
   if (job.state === "processing" || file?.active) return "Processing";
   return "Queued";
@@ -215,7 +218,9 @@ function Detail({
             rel="noreferrer"
             className="button primary"
           >
-            Open application
+            {j.feed?.startsWith("network:")
+              ? "View listing"
+              : "Open application"}
             <ArrowUpRight />
           </a>
         )}
@@ -239,7 +244,14 @@ function Detail({
         </button>
       </div>
       <p>
-        {new URL(j.url).hostname} ·{" "}
+        {j.feed === "network:himalayas" ? (
+          <a href="https://himalayas.app/" target="_blank" rel="noreferrer">
+            Himalayas
+          </a>
+        ) : (
+          new URL(j.url).hostname
+        )}{" "}
+        ·{" "}
         {j.posted
           ? "Posted " + new Date(j.posted).toLocaleDateString()
           : "Posting date unknown"}{" "}
@@ -278,19 +290,16 @@ function Detail({
           ? "Why this matched · " + j.score + "/100"
           : status(j, file)}
       </h3>
+      {j.feed?.startsWith("network:") && (
+        <p>
+          Third-party lead. Check eligibility and availability on the listing.
+          Your résumé uses the listing details available from this source.
+        </p>
+      )}
       {j.state === "pending" && <p>Waiting for the next matching batch.</p>}
       {j.state === "prepare" && <p>Queued for resume preparation.</p>}
       {j.state === "processing" && (
         <p>Verifying the listing and preparing your resume.</p>
-      )}
-      {j.state === "review" && !j.dismissed && !j.outcome && (
-        <button
-          onClick={() =>
-            save("jobs/" + j.id + "/confirm?revision=" + j.revision, "POST")
-          }
-        >
-          I verified eligibility · Queue for next sync
-        </button>
       )}
       <div className="flex wrap">
         {j.reasons.map((r) => (
@@ -362,8 +371,6 @@ function feedbackFor(path: string, body: unknown) {
   const fields = (body ?? {}) as Record<string, unknown>;
   if (path.startsWith("profile?")) return ["Saving profile…", "Profile saved"];
   if (path === "feed") return ["Updating sources…", "Sources updated"];
-  if (path.includes("/confirm?"))
-    return ["Queuing role…", "Queued for the next sync"];
   if (path.startsWith("events"))
     return [
       "Updating notifications…",
@@ -392,6 +399,7 @@ function Dashboard() {
   const [focus, select] = useState(0);
   const [filter, choose] = useState("All");
   const [query, search] = useState("");
+  const [mode, setMode] = useState("All modes");
   const [menu, open] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const [activity, setActivity] = useState(false);
@@ -477,19 +485,21 @@ function Dashboard() {
     select(0);
     choose("All");
     search("");
+    setMode("All modes");
     open(false);
   };
   const selected = jobs.find((j) => j.id === focus);
   const unread = data?.events.filter((e) => !e.read).length || 0;
   const filters =
     page === 1
-      ? ["All", "Unread", "Needs review"]
+      ? ["All", "Unread"]
       : [
           "All",
           "Ready to apply",
           "Queued",
           "Processing",
-          "Needs review",
+          "Leads",
+          "Blocked",
           "Archived",
         ];
   const group = (j: Job) => status(j, j.resume ? pdfs[j.resume.id] : undefined);
@@ -501,6 +511,7 @@ function Dashboard() {
   });
   const filtered = jobs.filter(
     (j) =>
+      (mode === "All modes" || j.mode === mode) &&
       (page === 2
         ? j.saved
         : page === 3
@@ -508,7 +519,15 @@ function Dashboard() {
           : !j.outcome &&
             (filter === "All"
               ? group(j) !== "Archived"
-              : group(j) === filter)) &&
+              : filter === "Leads"
+                ? j.feed?.startsWith("network:") && group(j) !== "Archived"
+                : filter === "Blocked"
+                  ? [
+                      "Profile incomplete",
+                      "PDF failed",
+                      "Link unavailable",
+                    ].includes(group(j))
+                  : group(j) === filter)) &&
       (j.title + " " + j.company + " " + j.location)
         .toLowerCase()
         .includes(query.toLowerCase()),
@@ -736,14 +755,31 @@ function Dashboard() {
                     Mark all read
                   </button>
                 ) : (
-                  <label className="search">
-                    <Search />
-                    <input
-                      placeholder="Search roles or companies"
-                      value={query}
-                      onChange={(e) => search(e.target.value)}
-                    />
-                  </label>
+                  <div className="flex wrap">
+                    <select
+                      value={mode}
+                      aria-label="Work mode"
+                      onChange={(e) => setMode(e.target.value)}
+                    >
+                      {[
+                        "All modes",
+                        "Remote",
+                        "On-site",
+                        "Hybrid",
+                        "Unspecified",
+                      ].map((m) => (
+                        <option key={m}>{m}</option>
+                      ))}
+                    </select>
+                    <label className="search">
+                      <Search />
+                      <input
+                        placeholder="Search roles or companies"
+                        value={query}
+                        onChange={(e) => search(e.target.value)}
+                      />
+                    </label>
+                  </div>
                 )}
               </div>
               {page === 0 && (!data.version || !data.feeds.length) && (
@@ -778,13 +814,7 @@ function Dashboard() {
               {page === 1 ? (
                 <section className="list">
                   {data.events
-                    .filter(
-                      (e) =>
-                        filter === "All" ||
-                        (filter === "Unread"
-                          ? !e.read
-                          : e.label !== "Resume prepared"),
-                    )
+                    .filter((e) => filter === "All" || !e.read)
                     .map((e) => {
                       const j = jobs.find((x) => x.id === e.job_id);
                       return (
@@ -834,7 +864,11 @@ function Dashboard() {
                             {j.company} · {j.location || "Unknown location"} ·{" "}
                             {ago(j.seen)}
                           </p>
-                          <span className="tag">{j.outcome || group(j)}</span>
+                          {j.feed?.startsWith("network:") && (
+                            <span className="tag">Third-party</span>
+                          )}{" "}
+                          <span className="tag">{j.outcome || group(j)}</span>{" "}
+                          <span className="tag">{j.mode || "Unspecified"}</span>
                         </div>
                         {j.reasons.length > 0 && (
                           <div className="score">
@@ -843,6 +877,15 @@ function Dashboard() {
                           </div>
                         )}
                       </button>
+                      {j.feed === "network:himalayas" && (
+                        <a
+                          href="https://himalayas.app/"
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          Himalayas
+                        </a>
+                      )}
                       <button
                         aria-label="Toggle saved"
                         onClick={() =>

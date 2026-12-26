@@ -1,6 +1,8 @@
 import json
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from xml.etree.ElementTree import ParseError
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -8,8 +10,9 @@ from sqlalchemy import select, update
 
 from db import Control, Event, Feed, Job, Profile, Resume, Session, now
 from db import settings as cfg
-from discovery import fetch, sync, trusted
+from discovery import balanced, fetch, fresh_jobs, sync, trusted
 from matching import ProfileData, assemble, candidates, contains, evaluate
+from network import INTERVALS, SOURCES, register, search, web_results
 
 MODEL = "gemini-3.5-flash-lite"
 PACIFIC = ZoneInfo("America/Los_Angeles")
@@ -49,7 +52,12 @@ def reserve(tokens):
             or sum(r[1] for r in recent) + tokens > cfg.gemini_tpm * 0.8
         ):
             return False
-        control.quota = dict(day=day, used=used + 1, recent=recent + [[t, tokens]])
+        control.quota = dict(
+            search=q.get("search", {}),
+            day=day,
+            used=used + 1,
+            recent=recent + [[t, tokens]],
+        )
         return True
 
 
@@ -137,13 +145,16 @@ def verify(job):
 def match_pending(db, p):
     pending = (
         select(Job)
-        .where(Job.state == "pending", ~Job.dismissed, Job.outcome == "")
+        .where(
+            Job.state.in_(["pending", "review", "lead"])
+            | ((Job.state == "archive") & (Job.score > 0)),
+            ~Job.dismissed,
+            Job.outcome == "",
+        )
         .limit(300)
     )
     for job in db.scalars(pending):
         job.state, job.score, job.reasons = evaluate(job, p)
-        if job.state == "review":
-            db.add(Event(job_id=job.id, label="Needs review"))
 
 
 def process(lease):
@@ -162,20 +173,17 @@ def process(lease):
                     Job.misses == 0,
                     Job.next_attempt <= now(),
                     Job.dismissed.is_(False),
-                    Job.verified > now() - 86400,
+                    fresh_jobs(),
                 )
                 .order_by(Job.score.desc(), Job.seen.desc())
-                .limit(60)
             )
         )
-    # Give an adjacent role a slot when the highest scores are all direct matches.
-    if len(jobs) > 3 and not any("Adjacent role" in str(j.reasons) for j in jobs[:3]):
-        adjacent = next(
-            (j for j in jobs[3:] if "Adjacent role" in str(j.reasons)), None
-        )
-        if adjacent:
-            jobs[2] = adjacent
-    jobs = jobs[:3]
+        recent = db.execute(
+            select(Job.location, Job.title)
+            .join(Resume)
+            .where(Resume.created >= now() - 86400)
+        ).all()
+    jobs = balanced(jobs, recent)[:3]
     if not jobs:
         return
     # Commit the active batch before waiting on external services.
@@ -193,7 +201,8 @@ def process(lease):
     live = []
     for j in jobs:
         try:
-            if verify(j):
+            # Feed freshness is sufficient for drafting. Never fetch search URLs.
+            if j.feed.startswith("network:") or verify(j):
                 live.append(j)
         except (httpx.HTTPError, ValueError, AttributeError):
             pass
@@ -213,7 +222,7 @@ def process(lease):
                 job.attempts += 1
                 job.next_attempt = now() + 600 * job.attempts
                 if job.attempts >= 3:
-                    job.state = "review"
+                    job.state = "unavailable"
                     job.reasons = ["Check application link", *job.reasons]
                     db.add(Event(job_id=job.id, label="Check link"))
                 continue
@@ -233,6 +242,103 @@ def process(lease):
             db.add(Event(job_id=job.id, label="Resume prepared"))
 
 
+SOURCE_ERRORS = (
+    httpx.HTTPError,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+    OverflowError,
+    IndexError,
+    ParseError,
+)
+
+
+def read_source(key, payload=None):
+    try:
+        if key == "network:search":
+            return (*web_results(payload), "")
+        if key in SOURCES:
+            return (*SOURCES[key](), "")
+        return fetch(key), [], ""
+    except SOURCE_ERRORS as exc:
+        return [], [], type(exc).__name__
+
+
+def record(db, key, result):
+    rows, keys, error = result
+    feed = db.get(Feed, key)
+    if not feed.enabled:
+        return
+    feed.checked = now()
+    if error:
+        feed.error = error
+        return
+    if keys:
+        register(db, keys, priority=key in ("network:india", "network:search"))
+    sync(db, feed, rows, partial=key in INTERVALS)
+
+
+def scheduled_boards(db):
+    active = set(
+        db.scalars(
+            select(Job.feed).where(Job.state.not_in(["closed", "outside"])).distinct()
+        )
+    )
+    hot = []
+    cold = []
+    for f in db.scalars(
+        select(Feed)
+        .where(Feed.enabled, Feed.key.not_in(INTERVALS))
+        .order_by(Feed.checked, Feed.key)
+    ):
+        important = f.key in active
+        interval = 86400 if f.error else 1200 if important else 43200
+        if f.checked <= now() - interval:
+            (hot if important else cold).append(f.key)
+    return hot[:6] + cold[:12]
+
+
+def poll(lease):
+    with Session() as db:
+        due = [
+            f.key
+            for f in db.scalars(
+                select(Feed).where(Feed.enabled, Feed.key.in_(INTERVALS))
+            )
+            if f.checked <= now() - INTERVALS[f.key]
+        ]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        tasks = {}
+        for key in INTERVALS:
+            if key not in due:
+                continue
+            payload = None
+            if key == "network:search":
+                with Session.begin() as db:
+                    profile = latest(db)
+                    if not profile:
+                        continue
+                    payload = search(db, ProfileData(**profile.data))
+                    if not payload:
+                        continue
+            tasks[key] = pool.submit(read_source, key, payload)
+        for key, task in tasks.items():
+            result = task.result()
+            with Session.begin() as db:
+                record(db, key, result)
+        with Session() as db:
+            keys = scheduled_boards(db)
+        for i in range(0, len(keys), 3):
+            if now() > lease - 120:
+                break
+            batch = keys[i : i + 3]
+            results = list(pool.map(read_source, batch))
+            with Session.begin() as db:
+                for key, result in zip(batch, results):
+                    record(db, key, result)
+
+
 def tick():
     lease = now() + 180
     with Session.begin() as db:
@@ -245,36 +351,7 @@ def tick():
         # The previous worker may have stopped before releasing its lease.
         db.execute(update(Job).where(Job.state == "processing").values(state="prepare"))
     try:
-        with Session() as db:
-            keys = list(
-                db.scalars(
-                    select(Feed.key)
-                    .where(Feed.enabled, Feed.checked <= now() - 1200)
-                    .order_by(Feed.checked)
-                    .limit(8)
-                )
-            )
-        for key in keys:
-            if now() > lease - 120:
-                break
-            try:
-                rows = fetch(key)
-                with Session.begin() as db:
-                    feed = db.get(Feed, key)
-                    sync(db, feed, rows)
-                    feed.checked = now()
-            except (
-                httpx.HTTPError,
-                ValueError,
-                KeyError,
-                TypeError,
-                AttributeError,
-                OverflowError,
-            ) as exc:
-                with Session.begin() as db:
-                    feed = db.get(Feed, key)
-                    feed.checked = now()
-                    feed.error = type(exc).__name__
+        poll(lease)
         process(lease)
         with Session.begin() as db:
             db.get(Control, 1).synced = now()

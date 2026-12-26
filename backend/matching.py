@@ -60,6 +60,10 @@ def contains(text, term):
 
 def evaluate(job, p):
     title = job.title.lower()
+    if getattr(job, "feed", "") == "network:search" and re.search(
+        r"\b[\d,]+\+? .*?\b(?:jobs|internships) in\b", title
+    ):
+        return "archive", 0, ["Search results page"]
     text = title + " " + job.description.lower()
     if any(contains(text, x) for x in p.exclusions):
         return "archive", 0, ["Excluded keyword"]
@@ -101,7 +105,18 @@ def evaluate(job, p):
         gaps.append("Confirm mandatory qualifications")
 
     def role_name(value):
-        return re.sub(r"\bengineering\b", "engineer", value.lower().replace("-", " "))
+        value = re.sub(r"\bengineering\b", "engineer", value.lower().replace("-", " "))
+        value = re.sub(
+            r"\b(sde|swe|software development engineer|software developer)\b",
+            "software engineer",
+            value,
+        )
+        value = re.sub(
+            r"\b(cyber security|security engineer|information security)\b",
+            "cybersecurity",
+            value,
+        )
+        return re.sub(r"\bfull stack\b", "fullstack", value)
 
     direct = any(contains(role_name(title), role_name(x)) for x in p.roles)
     skills = [s for s in dict.fromkeys(p.skills) if contains(text, s)]
@@ -152,17 +167,8 @@ def evaluate(job, p):
         reasons.append("Evidence • " + matches[0].heading)
     if value:
         reasons.append("Listing mentions • " + ", ".join(value))
-    return (
-        (
-            "review"
-            if gaps or 60 <= score < 80
-            else "prepare"
-            if score >= 80
-            else "archive"
-        ),
-        score,
-        reasons,
-    )
+    complete = matches and p.name and p.contact and p.education
+    return ("prepare" if complete else "incomplete"), score, reasons
 
 
 def field_text(value):
@@ -190,6 +196,15 @@ def candidates(job, p):
             ),
             default=0,
         )
+        if not domain and re.search(
+            r"\b(?:software (?:engineer(?:ing)?|developer)|sde|swe)\b", title
+        ):
+            if any(
+                field_text(f)
+                in {"fullstack", "backend", "frontend", "developer tools", "systems"}
+                for f in fields
+            ):
+                domain = 1
         return domain + min(6, sum(contains(text, t) for t in set(c.tags)))
 
     ranked = sorted(

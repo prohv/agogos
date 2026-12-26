@@ -9,6 +9,7 @@ test("open workspace, verify one page, open application without changing status"
     state: "ready",
     score: 93,
     title: "Platform Intern",
+    mode: "Remote",
     company: "Example",
     location: "India",
     url: "https://jobs.lever.co/example/1",
@@ -53,6 +54,9 @@ test("open workspace, verify one page, open application without changing status"
   await page.goto("/");
   await expect(page.getByText("Sign in with Google")).toBeVisible();
   await page.goto("/?test=1#session=test");
+  await page.getByLabel("Work mode").selectOption("On-site");
+  await expect(page.getByText("Platform Intern")).toHaveCount(0);
+  await page.getByLabel("Work mode").selectOption("Remote");
   await expect(
     page.getByText("Ready to apply", { exact: true }).last(),
   ).toBeVisible();
@@ -118,4 +122,60 @@ test("mobile activity separates the running batch from queued jobs", async ({
   await expect(popup.getByText(/Example · Role 0/)).toHaveCount(0);
   await popup.getByRole("button", { name: "Close activity" }).click();
   await expect(popup).toBeHidden();
+});
+
+test("leads can queue for preparation and discovery is controllable", async ({
+  page,
+}) => {
+  await page.route("**/api/workspace", (route) =>
+    route.fulfill({
+      headers: { "Access-Control-Allow-Origin": "*" },
+      json: {
+        jobs: [
+          {
+            id: 42,
+            title: "SDE Intern",
+            company: "Example",
+            feed: "network:himalayas",
+            url: "https://himalayas.app/jobs/42",
+            state: "prepare",
+            location: "India",
+            mode: "Remote",
+            score: 65,
+            reasons: [],
+            notes: "",
+            seen: 1,
+            outcome: "",
+          },
+        ],
+        profile: { name: "Test" },
+        version: 1,
+        events: [],
+        quota: {},
+        limit: 0,
+        discovery: {
+          groups: { founders: ["wellfound.com"] },
+          limit: 0,
+          used: 0,
+        },
+        feeds: Array.from({ length: 502 }, (_, i) => ({
+          key: "lever:company" + i,
+          enabled: true,
+          success: 0,
+          error: "",
+        })),
+      },
+    }),
+  );
+  await page.goto("/?test=1#session=test");
+  await page.getByRole("button", { name: "Leads", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Himalayas" })).toBeVisible();
+  await page.getByText("SDE Intern").click();
+  await expect(page.getByRole("link", { name: "View listing" })).toBeVisible();
+  await expect(page.getByText("Queued for resume preparation.")).toBeVisible();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(page.getByText(/502 enabled/)).toBeVisible();
+  await expect(page.getByText(/Set TAVILY_API_KEY/)).toBeVisible();
+  await page.getByPlaceholder("Find a company board").fill("company501");
+  await expect(page.getByText("lever:company501")).toBeVisible();
 });

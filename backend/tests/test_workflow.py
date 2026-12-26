@@ -182,7 +182,21 @@ def test_eligibility():
     j.description += " Must graduate in 2028."
     assert evaluate(j, p)[0] == "archive"
     p.graduation = None
-    assert evaluate(j, p)[0] == "review"
+    assert evaluate(j, p)[0] == "prepare"
+
+
+def test_modes_balance_and_fill_shortfalls():
+    from discovery import balanced, work_mode
+
+    remote = [Job(location="India · remote", title="Intern") for _ in range(14)]
+    onsite = [Job(location="Mumbai, India · onsite", title="Intern") for _ in range(18)]
+    jobs = balanced(onsite + remote)
+    assert sum(work_mode(j) == "Remote" for j in jobs[:20]) == 11
+    assert set(jobs) == set(remote + onsite)
+    assert balanced(onsite) == onsite
+    assert balanced(onsite + remote, remote[:2])[0] == onsite[0]
+    assert work_mode(Job(location="India", title="Intern")) == "Unspecified"
+    assert work_mode(Job(location="Hybrid", title="Remote Intern")) == "Hybrid"
 
 
 def test_lifecycle(harness):
@@ -243,17 +257,15 @@ def test_gemini_only_ranks_permitted_text(harness, monkeypatch):
     assert assemble(job, p, result[7])["bullets"][0]["text"] == "Implemented SQL queues"
 
 
-def test_confirm_resumes_after_review(harness):
+def test_uncertain_location_prepares_without_confirmation(harness):
     client, sessions = harness
     client.headers["Authorization"] = "Bearer " + auth.tokens.dumps("owner")
     client.put("/api/profile?version=0", json={**PROFILE, "locations": []})
     client.put("/api/feed", json={"key": KEY})
     pipeline.tick()
     job = client.get("/api/workspace").json()["jobs"][0]
-    assert job["state"] == "review"
-    assert client.post("/api/jobs/1/confirm?revision=old").status_code == 409
-    assert client.post("/api/jobs/1/confirm?revision=" + job["revision"]).is_success
-    pipeline.tick()
+    assert job["state"] == "ready"
+    assert "Confirm location or remote eligibility" in job["reasons"]
     data = client.get("/api/workspace").json()
     assert data["jobs"][0]["state"] == "ready"
     assert len(data["events"]) == 1
@@ -340,3 +352,98 @@ def test_sources():
             )
             == 1
         )
+
+
+def test_expansion_and_leads(harness, monkeypatch):
+    import network
+
+    client, sessions = harness
+    client.headers["Authorization"] = "Bearer " + auth.tokens.dumps("owner")
+    row = network.lead(
+        "https://hasjob.co/a/123",
+        "SDE Intern",
+        "Example",
+        "Bangalore, India",
+        "Python SQL Docker",
+    )
+    for key in ["network:hasjob", "network:yc"]:
+        assert client.put("/api/feed", json={"key": key}).is_success
+        monkeypatch.setitem(pipeline.SOURCES, key, lambda: ([row, row], [KEY, KEY]))
+    client.put("/api/feed", json={"key": KEY, "enabled": False})
+    assert client.put("/api/feed", json={"key": "network:unknown"}).status_code == 422
+    pipeline.tick()
+    assert client.get("/api/workspace").json()["jobs"] == []
+    client.put("/api/profile?version=0", json=PROFILE)
+    with sessions.begin() as db:
+        old = db.scalar(select(Job))
+        old.state = "lead"
+        old.verified = now() - 2 * 86400
+    monkeypatch.setattr(
+        pipeline, "verify", lambda j: pytest.fail("Do not fetch third-party links")
+    )
+    pipeline.tick()
+    jobs = client.get("/api/workspace").json()["jobs"]
+    assert [j["state"] for j in jobs] == ["ready"]
+    assert jobs[0]["resume"]["content"]["bullets"]
+    with sessions.begin() as db:
+        assert not db.get(Feed, KEY).enabled
+        job = db.get(Job, jobs[0]["id"])
+        sync(db, db.get(Feed, job.feed), [], partial=True)
+        assert job.state == "ready"
+        job.verified = now() - 8 * 86400
+        sync(db, db.get(Feed, job.feed), [], partial=True)
+        assert job.state == "closed"
+
+
+def test_search_limits_and_targets(harness, monkeypatch):
+    import network
+
+    _, sessions = harness
+    p = ProfileData(**PROFILE)
+    monkeypatch.setattr(settings, "tavily_api_key", "")
+    with sessions.begin() as db:
+        assert network.search(db, p) is None
+        monkeypatch.setattr(settings, "tavily_api_key", "test")
+        monkeypatch.setattr(settings, "tavily_monthly_limit", 1)
+        payload = network.search(db, p)
+        assert payload["search_depth"] == "basic" and p.contact not in str(payload)
+        assert network.search(db, p) is None
+        monkeypatch.setattr(network, "now", lambda: now() + 7200)
+        assert network.search(db, p) is None
+        assert network.search_used(db.get(Control, 1)) == 1
+    assert network.board("https://jobs.lever.co/a/abc") == "lever:a"
+    assert not network.board("https://jobs.lever.co")
+    assert not network.board("https://jobs.lever.co.evil.com/a/abc")
+    assert not network.lead("https://hasjob.co/a/1", "SDE Intern", "X", "Remote USA")
+
+
+def test_search_filters(harness, monkeypatch):
+    import httpx
+
+    import network
+
+    urls = [
+        "https://wellfound.com/jobs/123",
+        "https://wellfound.com.example.org/jobs/123",
+        "https://jobs.lever.co/acme/abc",
+    ]
+    results = [dict(url=url, title="Software Engineer Intern India") for url in urls]
+    results.append(
+        dict(
+            url=urls[0],
+            title="Developer Intern USA",
+            content="Our clients are in India",
+        )
+    )
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda *a, **kw: httpx.Response(
+            200, json={"results": results}, request=httpx.Request("POST", a[0])
+        ),
+    )
+    rows, keys = network.web_results(
+        {"include_domains": ["wellfound.com", "jobs.lever.co"]}
+    )
+    assert keys == ["lever:acme"]
+    assert [r["url"] for r in rows] == urls[:1]

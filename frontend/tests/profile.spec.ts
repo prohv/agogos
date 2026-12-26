@@ -106,8 +106,23 @@ test("resume and evidence stay separate until explicitly saved", async ({
   await page.getByText("Apply drafts").click();
   const checks = page.getByLabel("Approve all wording");
   await expect(checks.first()).not.toBeChecked();
-  await checks.first().check();
+  await page.getByRole("button", { name: "Approve all (2)" }).click();
+  await expect(checks.first()).toBeChecked();
+  await expect(checks.last()).toBeChecked();
+  await expect(
+    page.getByRole("button", { name: "All approved" }),
+  ).toBeDisabled();
+  await expect(
+    page.getByLabel("Safe to share with free Gemini").last(),
+  ).not.toBeChecked();
+  await page.getByText("Undo bulk approval").click();
+  await expect(checks.first()).not.toBeChecked();
   await checks.last().check();
+  await page.getByRole("button", { name: "Approve all (1)" }).click();
+  await page.getByText("Undo bulk approval").click();
+  await expect(checks.last()).toBeChecked();
+  await expect(checks.first()).not.toBeChecked();
+  await checks.first().check();
   await page.getByLabel("Edit existing project JSON").selectOption("queue");
   await input.fill(
     (await input.inputValue()).replace("Built queues", "Built SQL queues"),

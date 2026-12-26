@@ -1,7 +1,10 @@
 import hashlib
 import html
+import json
 import re
+from collections import Counter, deque
 from datetime import datetime, timezone
+from time import monotonic
 from urllib.parse import urlsplit
 
 import httpx
@@ -10,6 +13,10 @@ from sqlalchemy import select, update
 from db import Event, Job, now
 
 BOARDS = {
+    "smartrecruiters": (
+        "https://api.smartrecruiters.com/v1/companies/{}/postings",
+        ("jobs.smartrecruiters.com",),
+    ),
     "greenhouse": (
         "https://boards-api.greenhouse.io/v1/boards/{}/jobs?content=true",
         ("greenhouse.io",),
@@ -67,10 +74,63 @@ def india_location(row):
     return None
 
 
+def freshness_window(feed):
+    return 7 * 86400 if feed.startswith("network:") else 86400
+
+
+def fresh_jobs():
+    from sqlalchemy import case
+
+    return Job.verified > now() - case(
+        (Job.feed.startswith("network:"), 7 * 86400), else_=86400
+    )
+
+
+def work_mode(job):
+    for value in (job.location, job.title):
+        if re.search(r"\bhybrid\b", value, re.I):
+            return "Hybrid"
+        if re.search(
+            r"\b(on[- ]?site|in[- ]office|non[- ]remote|work from office|wfo)\b",
+            value,
+            re.I,
+        ):
+            return "On-site"
+        if re.search(r"\b(remote|work from home|wfh)\b", value, re.I):
+            return "Remote"
+    return "Unspecified"
+
+
+def balanced(jobs, recent=()):
+    """Interleave known modes at 55:45 without inventing or dropping openings."""
+    counts = Counter(work_mode(j) for j in recent)
+    queues = {"Remote": deque(), "On-site": deque()}
+    modes = [work_mode(j) for j in jobs]
+    for j, mode in zip(jobs, modes):
+        if mode in queues:
+            queues[mode].append(j)
+    result = []
+    for j, mode in zip(jobs, modes):
+        if mode not in queues:
+            result.append(j)
+            continue
+        prefer_remote = 9 * counts["Remote"] <= 11 * counts["On-site"] + 0.5
+        pick = (
+            "Remote"
+            if queues["Remote"] and (prefer_remote or not queues["On-site"])
+            else "On-site"
+        )
+        result.append(queues[pick].popleft())
+        counts[pick] += 1
+    return result
+
+
 def parse_key(key):
     provider, _, slug = key.partition(":")
     if provider not in BOARDS or not re.fullmatch("[a-zA-Z0-9_-]{1,90}", slug):
-        raise ValueError("Use greenhouse:company, ashby:company or lever:company")
+        raise ValueError(
+            "Use greenhouse, ashby, lever or smartrecruiters followed by :company"
+        )
     return provider, slug
 
 
@@ -157,24 +217,89 @@ def normalize(key, data):
         )
 
 
-def fetch(key):
-    provider, slug = parse_key(key)
-    with httpx.stream("GET", BOARDS[provider][0].format(slug), timeout=7) as response:
+def download(url, limit=20_000_000):
+    started = monotonic()
+    with httpx.stream("GET", url, timeout=7) as response:
         response.raise_for_status()
         raw = bytearray()
         for chunk in response.iter_bytes():
             raw.extend(chunk)
-            if len(raw) > 20_000_000:
+            if len(raw) > limit or monotonic() - started > 15:
                 raise ValueError("Feed too large")
-    import json
+    return raw
+
+
+def smartrecruiters(slug):
+    started = monotonic()
+    base = BOARDS["smartrecruiters"][0].format(slug)
+    rows = []
+    for offset in range(0, 500, 100):
+        data = json.loads(
+            download(f"{base}?country=in&q=intern&limit=100&offset={offset}")
+        )
+        for item in data["content"]:
+            if not re.search(r"\bintern(?:ship)?s?\b", item["name"], re.I):
+                continue
+            if (
+                monotonic() - started > 20
+                or len(rows) >= 20
+                or not str(item["id"]).isdigit()
+            ):
+                raise ValueError("Incomplete board")
+            detail = json.loads(download(base + "/" + str(item["id"])))
+            loc = detail["location"]
+            if loc.get("country", "").lower() != "in":
+                continue
+            sections = detail["jobAd"]["sections"]
+            rows.append(
+                dict(
+                    id=item["id"],
+                    title=detail["name"],
+                    company_name=item["company"]["name"],
+                    location=loc.get("fullLocation") or loc.get("city"),
+                    country="IN",
+                    workplaceType="Hybrid"
+                    if loc.get("hybrid")
+                    else "Remote"
+                    if loc.get("remote")
+                    else "",
+                    jobUrl=detail["postingUrl"],
+                    publishedAt=detail.get("releasedDate"),
+                    content=" ".join(
+                        s.get("text", "")
+                        for s in sections.values()
+                        if isinstance(s, dict)
+                    ),
+                )
+            )
+        if offset + len(data["content"]) >= data["totalFound"]:
+            return {"jobs": rows}
+    raise ValueError("Incomplete board")
+
+
+def fetch(key):
+    provider, slug = parse_key(key)
+    if provider == "smartrecruiters":
+        return list(normalize(key, smartrecruiters(slug)))
+    raw = download(BOARDS[provider][0].format(slug))
 
     return list(normalize(key, json.loads(raw)))
 
 
-def sync(db, feed, rows):
+def sync(db, feed, rows, *, partial=False):
     previous = {
         j.identity: j for j in db.scalars(select(Job).where(Job.feed == feed.key))
     }
+    if partial and rows:
+        duplicates = set(
+            db.scalars(
+                select(Job.identity).where(
+                    Job.feed != feed.key,
+                    Job.identity.in_([r["identity"] for r in rows]),
+                )
+            )
+        )
+        rows = [r for r in rows if r["identity"] not in duplicates]
     for fields in {r["identity"]: r for r in rows}.values():
         job = previous.pop(fields["identity"], None)
         if not job:
@@ -191,6 +316,10 @@ def sync(db, feed, rows):
         job.verified = now()
         job.misses = 0
     for job in previous.values():
+        if partial:
+            if job.verified < now() - 7 * 86400:
+                job.state = "closed"
+            continue
         if job.state == "outside":
             continue
         job.misses += 1

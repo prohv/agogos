@@ -9,8 +9,9 @@ from sqlalchemy import select, update
 from auth import app, connection, owner
 from db import Control, Event, Feed, Job, Profile, Resume, now
 from db import settings as cfg
-from discovery import parse_key
-from matching import ProfileData, candidates
+from discovery import balanced, fresh_jobs, freshness_window, parse_key, work_mode
+from matching import ProfileData
+from network import GROUPS, INTERVALS, search_limit, search_used
 from pipeline import MODEL, latest, match_pending, tick
 
 api = APIRouter(prefix="/api", dependencies=[Depends(owner)])
@@ -30,17 +31,24 @@ def workspace(db=Depends(connection)):
     control = db.get(Control, 1)
     profile = latest(db)
     rows = []
-    for j in db.scalars(
-        select(Job)
-        .where(
-            profile is not None,
-            Job.state != "outside",
-            (Job.score > 0) | Job.saved | (Job.outcome != ""),
+    for j in balanced(
+        list(
+            db.scalars(
+                select(Job)
+                .where(
+                    profile is not None,
+                    Job.state != "outside",
+                    (Job.score > 0) | Job.saved | (Job.outcome != ""),
+                )
+                .order_by(Job.score.desc(), Job.seen.desc())
+            )
         )
-        .order_by(Job.score.desc(), Job.seen.desc())
     ):
         row = jsonable_encoder(j)
-        if j.state != "closed" and (j.misses or now() - j.verified > 86400):
+        row["mode"] = work_mode(j)
+        if j.state != "closed" and (
+            j.misses or now() - j.verified > freshness_window(j.feed)
+        ):
             row["state"] = "stale"
         elif j.state == "processing" and control.lease <= now():
             row["state"] = "prepare"
@@ -69,15 +77,16 @@ def workspace(db=Depends(connection)):
                     profile is not None,
                     Job.score > 0,
                     ~Job.dismissed,
-                    Job.state.in_(["ready", "review"]),
+                    Job.state.in_(["ready", "unavailable"]),
                     Job.misses == 0,
-                    Job.verified > now() - 86400,
+                    fresh_jobs(),
                     Job.outcome == "",
                 )
                 .order_by(Event.id.desc())
             )
         ),
         synced=control.synced,
+        discovery=dict(groups=GROUPS, limit=search_limit(), used=search_used(control)),
         quota=control.quota,
         model=MODEL,
         limit=cfg.gemini_rpd
@@ -123,36 +132,11 @@ class Source(BaseModel):
 @api.put("/feed")
 def feed(source: Source, db=Depends(connection)):
     try:
-        parse_key(source.key)
+        if source.key not in INTERVALS:
+            parse_key(source.key)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     db.merge(Feed(key=source.key, enabled=source.enabled))
-    return {"ok": True}
-
-
-@api.post("/jobs/{key}/confirm")
-def confirm(key: int, revision: str, db=Depends(connection)):
-    job = db.get(Job, key, with_for_update=True)
-    if (
-        not job
-        or job.state != "review"
-        or job.revision != revision
-        or job.misses
-        or now() - job.verified > 86400
-    ):
-        raise HTTPException(409, "The listing changed. Refresh before confirming.")
-    p = ProfileData(**latest(db).data)
-    if not (p.name and p.contact and p.education and candidates(job, p)):
-        raise HTTPException(
-            422, "Complete your profile and approve matching evidence first."
-        )
-    job.state = "prepare"
-    job.attempts = job.next_attempt = 0
-    job.reasons = [
-        "Eligibility confirmed by you",
-        *[x for x in job.reasons if "+" in x or "•" in x],
-    ]
-    db.execute(update(Event).where(Event.job_id == key).values(archived=True))
     return {"ok": True}
 
 

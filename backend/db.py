@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     gemini_rpm: int = 0
     gemini_tpm: int = 0
     gemini_rpd: int = 0
+    tavily_api_key: str = ""
+    tavily_monthly_limit: int = 720
 
 
 settings = Settings()
