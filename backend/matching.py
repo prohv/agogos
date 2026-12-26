@@ -6,7 +6,18 @@ from pydantic import BaseModel, ConfigDict, Field
 from db import now
 
 
+class Project(BaseModel):
+    fields: list[str] = []
+    problem: str = ""
+    architecture: str = ""
+    contribution: str = ""
+    highlights: list[str] = []
+    tradeoffs: str = ""
+    validation: str = ""
+
+
 class Claim(BaseModel):
+    project: Project | None = None
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     id: str = Field(min_length=1, max_length=100)
     heading: str = Field(min_length=1, max_length=145)
@@ -94,11 +105,7 @@ def evaluate(job, p):
 
     direct = any(contains(role_name(title), role_name(x)) for x in p.roles)
     skills = [s for s in dict.fromkeys(p.skills) if contains(text, s)]
-    evidence = sorted(
-        [(sum(contains(text, t) for t in c.tags), c) for c in p.claims if c.approved],
-        key=lambda pair: -pair[0],
-    )
-    matches = [c for n, c in evidence if n]
+    matches = candidates(job, p)
     # Recruiting and sales ads often mention the engineering teams they support.
     unrelated = re.search(
         r"\b(hr|talent acquisition|recruit\w*|sales|marketing|business development|people operations|business growth)\b",
@@ -158,12 +165,49 @@ def evaluate(job, p):
     )
 
 
+def field_text(value):
+    value = re.sub(r"[-_]+", " ", value.lower())
+    value = re.sub(r"\bdev(?:eloper)?\s*tool(?:s|ing)?\b", "developer tools", value)
+    value = re.sub(r"\b(full|front|back) (stack|end)\b", r"\1\2", value)
+    return re.sub(r"\bcyber\s*security\b", "security", value)
+
+
 def candidates(job, p):
+    title = field_text(job.title)
     text = job.title + " " + job.description
-    claims = [
-        c for c in p.claims if c.approved and any(contains(text, t) for t in c.tags)
-    ]
-    return sorted(claims, key=lambda c: -sum(contains(text, t) for t in c.tags))[:12]
+    description = field_text(job.description)
+
+    def relevance(c):
+        fields = c.project.fields if c.project and c.section == "Projects" else []
+        domain = max(
+            (
+                8
+                if contains(title, field_text(f))
+                else 3
+                if contains(description, field_text(f))
+                else 0
+                for f in fields
+            ),
+            default=0,
+        )
+        return domain + min(6, sum(contains(text, t) for t in set(c.tags)))
+
+    ranked = sorted(
+        ((relevance(c), c) for c in p.claims if c.approved), key=lambda pair: -pair[0]
+    )
+    projects = {}
+    other = []
+    for score, c in ranked:
+        if not score:
+            continue
+        if c.section != "Projects":
+            other.append(c)
+        elif c.heading in projects or len(projects) < 3:
+            projects.setdefault(c.heading, []).append(c)
+    # Reserve one bullet per selected project before adding supporting detail.
+    primary = [items[0] for items in projects.values()]
+    extra = [c for items in projects.values() for c in items[1:3]]
+    return (primary + other[:6] + extra)[:12]
 
 
 def assemble(job, p, picks=None):
@@ -182,6 +226,18 @@ def assemble(job, p, picks=None):
         c = choices.pop(key)
         ordered.append((c, [c.text, *c.variants][index]))
     ordered.extend((c, c.text) for c in choices.values())
+    # Keep the highest matching project first even when Gemini only sees a subset.
+    priority = list(dict.fromkeys(c.heading for c in pool if c.section == "Projects"))
+    first = []
+    for heading in priority:
+        item = next(
+            pair
+            for pair in ordered
+            if pair[0].section == "Projects" and pair[0].heading == heading
+        )
+        first.append(item)
+        ordered.remove(item)
+    ordered = first + ordered
     bullets = []
     for c, line in ordered:
         if line not in [b["text"] for b in bullets]:
@@ -196,5 +252,5 @@ def assemble(job, p, picks=None):
         bullets=bullets[:9],
         method="Gemini" if picks else "Local",
         template="article-v1",
-        prompt="evidence-v1",
+        prompt="evidence-v2",
     )

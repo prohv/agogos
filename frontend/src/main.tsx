@@ -169,13 +169,18 @@ function Detail({
   const [preview, show] = useState("");
   const [notes, set] = useState(j.notes);
   const [problem, error] = useState("");
+  const [opening, setOpening] = useState(false);
   const update = (v: object) => save("jobs/" + j.id, "PATCH", v);
   async function historical() {
+    setOpening(true);
+    error("");
     try {
       const doc = await api<Resume>("resumes/" + j.submitted);
       show(await (await import("./pdf")).compile(doc.content));
     } catch {
       error("Unable to compile saved resume");
+    } finally {
+      setOpening(false);
     }
   }
   const external = j.state !== "closed" && j.state !== "stale";
@@ -320,9 +325,9 @@ function Detail({
           )}
         </select>
         {j.submitted && (
-          <button onClick={historical}>
+          <button onClick={historical} disabled={opening} aria-busy={opening}>
             <FileText />
-            Saved version
+            {opening ? "Preparing PDF…" : "Saved version"}
           </button>
         )}
       </div>
@@ -353,6 +358,33 @@ const icons = [
   UserRound,
   Settings2,
 ];
+function feedbackFor(path: string, body: unknown) {
+  const fields = (body ?? {}) as Record<string, unknown>;
+  if (path.startsWith("profile?")) return ["Saving profile…", "Profile saved"];
+  if (path === "feed") return ["Updating sources…", "Sources updated"];
+  if (path.includes("/confirm?"))
+    return ["Queuing role…", "Queued for the next sync"];
+  if (path.startsWith("events"))
+    return [
+      "Updating notifications…",
+      path.includes("archive=true")
+        ? "Notification archived"
+        : "Marked as read",
+    ];
+  if ("notes" in fields) return ["Saving notes…", "Notes saved"];
+  if ("saved" in fields)
+    return [
+      "Updating saved roles…",
+      fields.saved ? "Role saved" : "Removed from saved",
+    ];
+  if ("dismissed" in fields)
+    return [
+      "Updating role…",
+      fields.dismissed ? "Role dismissed" : "Role restored",
+    ];
+  return ["Updating application…", "Application updated"];
+}
+
 function Dashboard() {
   const [data, set] = useState<Workspace>();
   const [error, fail] = useState("");
@@ -365,17 +397,39 @@ function Dashboard() {
   const [activity, setActivity] = useState(false);
   const [bucket, setBucket] = useState("Processing");
   const [loading, busy] = useState(false);
+  const [notice, notify] = useState<{
+    text: string;
+    kind: "busy" | "done" | "error";
+  }>();
+  const pending = useRef(new Set<string>());
+  const request = useRef(0);
+  useEffect(() => {
+    if (notice?.kind !== "done") return;
+    const timer = setTimeout(() => notify(undefined), 3000);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const jobs = data?.jobs || [];
   const pdfs = usePdfs(jobs, focus);
-  const refresh = async () => {
+  const refresh = async (manual = false) => {
+    const id = ++request.current;
+    if (manual) notify({ kind: "busy", text: "Refreshing workspace…" });
     busy(true);
     try {
-      set(await api<Workspace>("workspace"));
+      const workspace = await api<Workspace>("workspace");
+      if (id !== request.current) return false;
+      set(workspace);
       fail("");
+      if (manual) notify({ kind: "done", text: "Workspace refreshed" });
+      return true;
     } catch (e) {
-      fail(String(e));
+      if (id === request.current) {
+        fail(String(e));
+        if (manual)
+          notify({ kind: "error", text: "Refresh failed. Try again." });
+      }
+      return false;
     } finally {
-      busy(false);
+      if (id === request.current) busy(false);
     }
   };
   const processing = jobs.some((j) => j.state === "processing");
@@ -383,6 +437,7 @@ function Dashboard() {
     refresh();
   }, []);
   useEffect(() => {
+    if (loading) return;
     const timer = setInterval(
       () => {
         if (!document.hidden) refresh();
@@ -390,14 +445,31 @@ function Dashboard() {
       processing || activity ? 5000 : 120000,
     );
     return () => clearInterval(timer);
-  }, [processing, activity]);
+  }, [processing, activity, loading]);
   const save: Save = async (path, method = "PATCH", body) => {
+    const key = path + JSON.stringify(body);
+    if (pending.current.has(key)) return false;
+    pending.current.add(key);
+    const [working, done] = feedbackFor(path, body);
+    notify({ kind: "busy", text: working });
     try {
       await api(path, method, body);
-      await refresh();
+      const updated = await refresh();
+      if (updated) notify({ kind: "done", text: done });
+      else
+        notify({
+          kind: "error",
+          text: "Saved. Refresh to load the latest changes.",
+        });
+      return true;
     } catch (e) {
-      fail(String(e));
-      throw e;
+      notify({
+        kind: "error",
+        text: e instanceof Error ? e.message : "Could not save. Try again.",
+      });
+      return false;
+    } finally {
+      pending.current.delete(key);
     }
   };
   const navigate = (i: number) => {
@@ -500,13 +572,36 @@ function Dashboard() {
             <button
               className="plain"
               aria-label="Refresh"
+              aria-busy={loading}
               disabled={loading}
-              onClick={refresh}
+              onClick={() => refresh(true)}
             >
               <RefreshCw />
             </button>
           </div>
         </header>
+        {notice && (
+          <div
+            className={"feedback " + notice.kind}
+            role={notice.kind === "error" ? "alert" : "status"}
+          >
+            {notice.kind === "busy" ? (
+              <RefreshCw className="spin" />
+            ) : notice.kind === "done" ? (
+              <Check />
+            ) : null}
+            {notice.text}
+            {notice.kind === "error" && (
+              <button
+                className="plain"
+                aria-label="Dismiss message"
+                onClick={() => notify(undefined)}
+              >
+                <X />
+              </button>
+            )}
+          </div>
+        )}
         <dialog
           ref={dialog}
           className="activity"

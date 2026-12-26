@@ -284,6 +284,39 @@ def test_india_modes(fields):
     assert evaluate(Job(**row), ProfileData(**PROFILE))[0] == "prepare"
 
 
+@pytest.mark.parametrize(
+    "title,first",
+    [
+        ("Cybersecurity Intern", "Security"),
+        ("Developer Tooling Intern", "DevTools"),
+        ("Full-stack Intern", "Fullstack"),
+    ],
+)
+def test_project_selection(title, first):
+    job = Job(title=title, description="Python")
+    claims = [
+        dict(
+            id=str(i),
+            heading=name,
+            section="Projects",
+            text=f"Contribution {i}",
+            tags=["Python"],
+            approved=True,
+            project={"fields": [name]},
+        )
+        for i, name in enumerate(
+            ["Cloud", "DevTools", "Fullstack", "Security", "Security"]
+        )
+    ]
+    p = ProfileData(claims=claims)
+    bullets = assemble(job, p)["bullets"]
+    assert bullets[0]["heading"] == first
+    assert len({b["heading"] for b in bullets[:3]}) == 3
+    assert len({b["heading"] for b in bullets}) == 3
+    job.description = ""
+    assert {b["heading"] for b in assemble(job, p)["bullets"]} == {first}
+
+
 def test_sources():
     for k in ["lever:../../", "greenhouse:", "ashby:https://example.org"]:
         with pytest.raises(ValueError):

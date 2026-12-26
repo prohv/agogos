@@ -1,5 +1,14 @@
 import type { Content } from "./template";
 export type Claim = {
+  project?: {
+    fields: string[];
+    problem: string;
+    architecture: string;
+    contribution: string;
+    highlights: string[];
+    tradeoffs: string;
+    validation: string;
+  };
   id: string;
   heading: string;
   section: string;
@@ -108,7 +117,7 @@ export type Save = (
   path: string,
   method?: string,
   body?: unknown,
-) => Promise<void>;
+) => Promise<boolean>;
 export function ago(t: number) {
   if (!t) return "Never";
   const minutes = Math.max(0, Math.floor((Date.now() / 1000 - t) / 60));

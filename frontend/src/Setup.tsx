@@ -1,5 +1,6 @@
+import { EvidenceImport, ResumeImport } from "./ImportPanel";
 import { useState } from "react";
-import { Plus, Trash2, Check, Upload, Database, Radio } from "lucide-react";
+import { Plus, Trash2, Check, Database, Radio } from "lucide-react";
 import { ago, type Claim, type Workspace, type Save } from "./api";
 type Props = { data: Workspace; save: Save };
 function ListField({
@@ -46,232 +47,287 @@ function draft(): Claim {
 export function ProfileEditor({ data, save }: Props) {
   const [p, set] = useState(data.profile);
   const [status, note] = useState("");
+  const [saving, setSaving] = useState(false);
   const add = (claims: Claim[]) =>
     set({ ...p, claims: [...claims, ...p.claims] });
-  async function load(file: File) {
-    try {
-      const raw = JSON.parse(await file.text());
-      const docs = Array.isArray(raw) ? raw : [raw];
-      const imported: Claim[] = docs.flatMap((d) =>
-        d.claims.map((c: any) => ({
-          ...draft(),
-          id: d.repository + "#" + c.draft_id,
-          heading: d.project.name || d.repository,
-          text: c.candidate_bullet || c.implemented_behavior || "",
-          tags: c.technologies_used || [],
-          evidence: JSON.stringify({
-            revision: d.revision,
-            attribution: c.attribution,
-            references: c.evidence,
-            questions: c.questions,
-          }),
-        })),
-      );
-      const fresh = imported.filter(
-        (c) => !p.claims.some((o) => o.id === c.id),
-      );
-      add(fresh);
-      note(fresh.length + " drafts imported. Existing IDs were skipped.");
-    } catch {
-      note("Use the repository review JSON format.");
-    }
-  }
+  const [library, openLibrary] = useState(false);
+  const [imports, bump] = useState(0);
   return (
     <form
+      onChange={() => note("")}
       onSubmit={async (e) => {
         e.preventDefault();
+        if (saving) return;
+        setSaving(true);
         note("");
-        await save("profile?version=" + data.version, "PUT", p);
-        note("Profile saved. Your matches have been updated.");
+        const ok = await save("profile?version=" + data.version, "PUT", p);
+        setSaving(false);
+        if (ok) note("Profile saved. Your matches have been updated.");
       }}
     >
-      <div className="row wrap">
-        <h2>Master profile</h2>
-        <button className="primary">
-          <Check />
-          Save profile
-        </button>
-      </div>
-      <p>
-        Version {data.version} · Only approved evidence can appear on your
-        resume. Separate list entries with commas.
-      </p>
-      <section className="panel fields">
-        {(["name", "contact", "education"] as const).map((k) => (
-          <label key={k}>
-            {k}
-            <input
-              value={p[k]}
-              onChange={(e) => set({ ...p, [k]: e.target.value })}
-            />
-          </label>
-        ))}
-        <label>
-          Graduation year
-          <input
-            type="number"
-            min="2000"
-            max="2100"
-            value={p.graduation ?? ""}
-            onChange={(e) =>
-              set({ ...p, graduation: Number(e.target.value) || null })
-            }
-          />
-        </label>
-        {(
-          [
-            "skills",
-            "roles",
-            "locations",
-            "authorization",
-            "exclusions",
-          ] as const
-        ).map((k, i) => (
-          <ListField
-            key={k}
-            label={
-              [
-                "Verified skills",
-                "Target roles",
-                "Preferred locations within India",
-                "Authorized locations",
-                "Exclude keywords",
-              ][i]
-            }
-            value={p[k]}
-            onChange={(a) => set({ ...p, [k]: a })}
-          />
-        ))}
-      </section>
-      <div className="row wrap">
-        <h3>Evidence library · {p.claims.length}</h3>
-        <div className="flex wrap">
-          <label className="button">
-            <Upload />
-            Import repository JSON
-            <input
-              hidden
-              type="file"
-              accept=".json"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) load(f);
-                e.target.value = "";
-              }}
-            />
-          </label>
-          <button type="button" onClick={() => add([draft()])}>
-            <Plus />
-            Add evidence
+      <fieldset className="profile-form" disabled={saving}>
+        <div className="row wrap">
+          <h2>Master profile</h2>
+          <button className="primary" aria-busy={saving}>
+            <Check />
+            {saving ? "Saving…" : "Save profile"}
           </button>
         </div>
-      </div>
-      <p>
-        {status ||
-          "Add one bullet at a time. Use the same heading to group bullets. Tags connect evidence to job descriptions."}
-      </p>
-      {p.claims.map((c) => {
-        const edit = (v: Partial<Claim>, reset = true) =>
-          set({
-            ...p,
-            claims: p.claims.map((x) =>
-              x === c
-                ? {
-                    ...x,
-                    ...(reset ? { approved: false, public: false } : {}),
-                    ...v,
-                  }
-                : x,
-            ),
-          });
-        return (
-          <section className="panel fields" key={c.id}>
-            <label>
-              Section
-              <select
-                value={c.section}
-                onChange={(e) => edit({ section: e.target.value })}
-              >
-                {["Projects", "Experience", "Awards"].map((s) => (
-                  <option key={s}>{s}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Heading and dates
-              <input
-                required
-                value={c.heading}
-                onChange={(e) => edit({ heading: e.target.value })}
-              />
-            </label>
-            <label className="wide">
-              Resume bullet
-              <textarea
-                required
-                maxLength={400}
-                value={c.text}
-                onChange={(e) => edit({ text: e.target.value })}
-              />
-            </label>
-            <ListField
-              label="Matching tags"
-              value={c.tags}
-              onChange={(tags) => edit({ tags })}
-            />
-            <label>
-              Private evidence
-              <input
-                value={c.evidence}
-                onChange={(e) => edit({ evidence: e.target.value })}
-              />
-            </label>
-            <label className="wide">
-              Alternative wording, one per line
-              <textarea
-                value={c.variants.join("\n")}
-                onChange={(e) => edit({ variants: e.target.value.split("\n") })}
-              />
-            </label>
-            <div className="wide flex wrap">
-              <label className="check">
+        <p>
+          Version {data.version} · Only approved evidence can appear on your
+          resume. Separate list entries with commas.
+        </p>
+        <div className="tabs">
+          <button
+            type="button"
+            className={!library ? "current" : ""}
+            onClick={() => openLibrary(false)}
+          >
+            Profile & preferences
+          </button>
+          <button
+            type="button"
+            className={library ? "current" : ""}
+            onClick={() => openLibrary(true)}
+          >
+            Evidence library ({p.claims.length})
+          </button>
+        </div>
+        {status && <p role="status">{status}</p>}
+        <div hidden={library} onInvalidCapture={() => openLibrary(false)}>
+          <ResumeImport
+            apply={(values) => {
+              set({
+                ...p,
+                name: p.name || values.name || "",
+                contact: p.contact || values.contact || "",
+                education: p.education || values.education || "",
+                graduation: p.graduation ?? values.graduation ?? null,
+                skills: [...new Set([...p.skills, ...(values.skills || [])])],
+              });
+              bump((x) => x + 1);
+              note("");
+            }}
+          />
+          <h3>Details & matching preferences</h3>
+          <section className="panel fields">
+            {(["name", "contact", "education"] as const).map((k) => (
+              <label key={k}>
+                {k}
                 <input
-                  type="checkbox"
-                  checked={c.approved}
-                  onChange={(e) =>
-                    edit({ approved: e.target.checked, public: false }, false)
-                  }
+                  value={p[k]}
+                  onChange={(e) => set({ ...p, [k]: e.target.value })}
                 />
-                Approve all wording
               </label>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  disabled={!c.approved}
-                  checked={c.public}
-                  onChange={(e) => edit({ public: e.target.checked }, false)}
-                />
-                Safe to share with free Gemini
-              </label>
-              <button
-                type="button"
-                aria-label="Remove evidence"
-                onClick={() =>
-                  set({ ...p, claims: p.claims.filter((x) => x !== c) })
+            ))}
+            <label>
+              Graduation year
+              <input
+                type="number"
+                min="2000"
+                max="2100"
+                value={p.graduation ?? ""}
+                onChange={(e) =>
+                  set({ ...p, graduation: Number(e.target.value) || null })
                 }
-              >
-                <Trash2 />
+              />
+            </label>
+            {(
+              [
+                "skills",
+                "roles",
+                "locations",
+                "authorization",
+                "exclusions",
+              ] as const
+            ).map((k, i) => (
+              <ListField
+                key={k === "skills" ? k + imports : k}
+                label={
+                  [
+                    "Verified skills",
+                    "Target roles",
+                    "Preferred locations within India",
+                    "Authorized locations",
+                    "Exclude keywords",
+                  ][i]
+                }
+                value={p[k]}
+                onChange={(a) => set({ ...p, [k]: a })}
+              />
+            ))}
+          </section>
+        </div>
+        <div hidden={!library} onInvalidCapture={() => openLibrary(true)}>
+          <EvidenceImport
+            claims={p.claims}
+            apply={(claims) => {
+              set({ ...p, claims });
+              bump((x) => x + 1);
+              note("");
+            }}
+          />
+          <div className="row wrap">
+            <h3>Evidence library · {p.claims.length}</h3>
+            <div className="flex wrap">
+              <button type="button" onClick={() => add([draft()])}>
+                <Plus />
+                Add evidence
               </button>
             </div>
-          </section>
-        );
-      })}
-      {p.claims.length > 0 && <button className="primary">Save profile</button>}
+          </div>
+          <p>
+            Use the same heading to group bullets. Tags connect evidence to job
+            descriptions.
+          </p>
+          {p.claims.map((c) => {
+            const edit = (v: Partial<Claim>, reset = true) =>
+              set({
+                ...p,
+                claims: p.claims.map((x) =>
+                  x === c
+                    ? {
+                        ...x,
+                        ...(reset ? { approved: false, public: false } : {}),
+                        ...v,
+                      }
+                    : x,
+                ),
+              });
+            return (
+              <section className="panel fields" key={c.id}>
+                {c.project && (
+                  <details className="wide">
+                    <summary>
+                      {c.project.fields.join(" · ")} · Project details
+                    </summary>
+                    {Object.entries(c.project)
+                      .filter(([k, v]) => k !== "fields" && v.length)
+                      .map(([k, v]) => (
+                        <p key={k}>
+                          <strong>{k}</strong>{" "}
+                          {Array.isArray(v) ? v.join(" · ") : v}
+                        </p>
+                      ))}
+                    <p>
+                      Review the commit references against your Git history
+                      before approving.
+                    </p>
+                    <pre
+                      style={{
+                        whiteSpace: "pre-wrap",
+                        overflowWrap: "anywhere",
+                      }}
+                    >
+                      {c.evidence}
+                    </pre>
+                  </details>
+                )}
+                <label>
+                  Section
+                  <select
+                    value={c.section}
+                    onChange={(e) => edit({ section: e.target.value })}
+                  >
+                    {["Projects", "Experience", "Awards"].map((s) => (
+                      <option key={s}>{s}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Heading and dates
+                  <input
+                    required
+                    value={c.heading}
+                    onChange={(e) => edit({ heading: e.target.value })}
+                  />
+                </label>
+                <label className="wide">
+                  Resume bullet
+                  <textarea
+                    required
+                    maxLength={400}
+                    value={c.text}
+                    onChange={(e) => edit({ text: e.target.value })}
+                  />
+                </label>
+                <ListField
+                  key={imports}
+                  label="Matching tags"
+                  value={c.tags}
+                  onChange={(tags) => edit({ tags })}
+                />
+                <label>
+                  Private evidence
+                  <input
+                    value={c.evidence}
+                    onChange={(e) => edit({ evidence: e.target.value })}
+                  />
+                </label>
+                <label className="wide">
+                  Alternative wording, one per line
+                  <textarea
+                    value={c.variants.join("\n")}
+                    onChange={(e) =>
+                      edit({ variants: e.target.value.split("\n") })
+                    }
+                  />
+                </label>
+                <div className="wide flex wrap">
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={c.approved}
+                      onChange={(e) =>
+                        edit(
+                          { approved: e.target.checked, public: false },
+                          false,
+                        )
+                      }
+                    />
+                    Approve all wording
+                  </label>
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      disabled={!c.approved}
+                      checked={c.public}
+                      onChange={(e) =>
+                        edit({ public: e.target.checked }, false)
+                      }
+                    />
+                    Safe to share with free Gemini
+                  </label>
+                  <button
+                    type="button"
+                    aria-label="Remove evidence"
+                    onClick={() =>
+                      set({ ...p, claims: p.claims.filter((x) => x !== c) })
+                    }
+                  >
+                    <Trash2 />
+                  </button>
+                </div>
+              </section>
+            );
+          })}
+        </div>
+        <button className="primary" aria-busy={saving}>
+          {saving ? "Saving…" : "Save profile"}
+        </button>
+      </fieldset>
     </form>
   );
 }
 export function Sources({ data, save }: Props) {
   const [key, set] = useState("");
+  const [pending, working] = useState("");
+  async function change(board: string, enabled = true) {
+    working(board);
+    const ok = await save("feed", "PUT", { key: board, enabled });
+    working("");
+    return ok;
+  }
   return (
     <>
       <h2>Sources & usage</h2>
@@ -318,7 +374,9 @@ export function Sources({ data, save }: Props) {
               <button
                 type="button"
                 key={k}
-                onClick={() => save("feed", "PUT", { key: k })}
+                disabled={!!pending}
+                aria-busy={pending === k}
+                onClick={() => change(k)}
               >
                 <Plus />
                 {k}
@@ -330,17 +388,21 @@ export function Sources({ data, save }: Props) {
           className="flex"
           onSubmit={async (e) => {
             e.preventDefault();
-            await save("feed", "PUT", { key: key.trim() });
-            set("");
+            if (await change(key.trim())) set("");
           }}
         >
           <input
             required
             placeholder="provider:company"
+            disabled={!!pending}
             value={key}
             onChange={(e) => set(e.target.value)}
           />
-          <button className="primary">
+          <button
+            className="primary"
+            disabled={!!pending || !key.trim()}
+            aria-busy={!!pending && pending === key.trim()}
+          >
             <Plus />
             Add
           </button>
@@ -352,9 +414,9 @@ export function Sources({ data, save }: Props) {
               <p>{f.error || "Last success · " + ago(f.success)}</p>
             </div>
             <button
-              onClick={() =>
-                save("feed", "PUT", { key: f.key, enabled: !f.enabled })
-              }
+              disabled={!!pending}
+              aria-busy={pending === f.key}
+              onClick={() => change(f.key, !f.enabled)}
             >
               {f.enabled ? "Pause" : "Enable"}
             </button>

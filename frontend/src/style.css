@@ -57,6 +57,82 @@ button:hover,
 }
 button:disabled {
   opacity: 0.45;
+  cursor: not-allowed;
+}
+button:not(:disabled):active,
+.button:active {
+  transform: translateY(1px);
+  filter: brightness(0.88);
+  transition: none;
+}
+.profile-form {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  min-width: 0;
+}
+button[aria-busy="true"] {
+  cursor: progress;
+  opacity: 0.82;
+}
+button[aria-busy="true"] svg {
+  display: none;
+}
+button[aria-busy="true"]::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+.spin,
+button[aria-busy="true"]::before {
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.feedback {
+  position: fixed;
+  z-index: 6;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 92vw;
+  width: max-content;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 18px;
+  border-radius: 12px;
+  background: var(--ink);
+  color: white;
+  box-shadow: 0 8px 26px #10254133;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.feedback.done {
+  background: #14664f;
+}
+.feedback.error {
+  background: #922f23;
+  color: white;
+  margin: 0;
+}
+.feedback.error button {
+  color: white;
+}
+.feedback.error button:hover {
+  background: #ffffff24;
+}
+@media (prefers-reduced-motion: reduce) {
+  .spin,
+  button[aria-busy="true"]::before {
+    animation: none;
+  }
 }
 .primary {
   background: var(--ink);
@@ -692,4 +768,28 @@ iframe {
   .owner {
     max-width: 240px;
   }
+}
+.importer > .button {
+  width: fit-content;
+}
+.importer textarea {
+  margin: 14px 0;
+  display: block;
+}
+.importer small[role="status"]:not(:empty) {
+  display: block;
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+.importer .code,
+.importer textarea[readonly] {
+  font:
+    13px/1.6 ui-monospace,
+    Consolas,
+    monospace;
+  background: #f7f9fc;
+  tab-size: 2;
+}
+.importer p {
+  overflow-wrap: anywhere;
 }
