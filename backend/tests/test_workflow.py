@@ -496,12 +496,40 @@ def test_resume_preserves_roles_and_certifications_without_keyword_overlap():
         "role2",
         "cert",
         "0",
-        "1",
-        "2",
     ]
     assert result["bullets"][0]["role"] == "Developer"
     with pytest.raises(ValueError):
         assemble(Job(title="Sales", description=""), p)
+
+
+def test_projects_cover_distinct_requirements_ahead_of_keyword_repetition():
+    job = Job(title="Backend Intern", description="Python FastAPI SQL Docker")
+    claims = [
+        dict(
+            id=str(i),
+            heading=name,
+            section="Projects",
+            text=bullet,
+            tags=tags,
+            project={"fields": ["Backend"]},
+            approved=True,
+            public=True,
+        )
+        for i, (name, bullet, tags) in enumerate(
+            [
+                ("Service A", "Built a service.", ["Python", "FastAPI", "SQL"]),
+                ("Service B", "Built another service.", ["Python", "FastAPI", "SQL"]),
+                ("Service C", "Built a third service.", ["Python", "FastAPI", "SQL"]),
+                ("Deployment", "Automated deployment and monitoring.", ["Docker"]),
+                ("Worker pool", "Built parallel workers.", ["Python"]),
+            ]
+        )
+    ]
+    profile = ProfileData(claims=claims)
+    expected = ["Service A", "Deployment", "Worker pool"]
+    for picks in (None, [("0", 0), ("3", 0)]):
+        bullets = assemble(job, profile, picks)["bullets"]
+        assert [bullet["heading"] for bullet in bullets] == expected
 
 
 def test_automatic_tick_respects_persisted_schedule(harness, monkeypatch):

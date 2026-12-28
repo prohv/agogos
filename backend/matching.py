@@ -185,6 +185,37 @@ def field_text(value):
     return re.sub(r"\bcyber\s*security\b", "security", value)
 
 
+PROJECT_STRENGTHS = {
+    "performance": r"\b(latency|throughput|benchmark|profil\w*|cach\w*|allocations?)\b",
+    "reliability": r"\b(retr(?:y|ies)|idempot\w*|failover|recovery|observability)\b",
+    "concurrency": r"\b(concurren\w*|parallel\w*|asynchron\w*|workers?)\b",
+    "security": r"\b(auth(?:entication|orization)|security|encrypt\w*|permission\w*)\b",
+    "delivery": r"\b(deploy\w*|monitor\w*|ci/cd|infrastructure)\b",
+    "user experience": r"\b(accessibility|responsive|usability|user interface)\b",
+    "data": r"\b(ingestion|data pipeline\w*|schema\w*|indexing|query optimization)\b",
+    "testing": r"\b(unit test\w*|integration test\w*|regression test\w*|test coverage)\b",
+}
+
+
+def project_coverage(job_text, claims):
+    coverage = {}
+    for claim in claims:
+        for tag in claim.tags:
+            key = field_text(tag).strip()
+            if key and contains(job_text, key):
+                coverage["skill", key] = 3
+        for field in claim.project.fields if claim.project else ():
+            key = field_text(field).strip()
+            if key:
+                coverage["domain", key] = 4 if contains(job_text, key) else 1
+        for name, pattern in PROJECT_STRENGTHS.items():
+            if re.search(pattern, claim.text, re.I):
+                coverage["strength", name] = (
+                    4 if re.search(pattern, job_text, re.I) else 1
+                )
+    return coverage
+
+
 def candidates(job, p, *, shareable=False):
     title = field_text(job.title)
     text = job.title + " " + job.description
@@ -223,17 +254,51 @@ def candidates(job, p, *, shareable=False):
         key=lambda pair: -pair[0],
     )
     projects = {}
+    scores = {}
     other = []
     for score, c in ranked:
         if not score:
             continue
         if c.section != "Projects":
             other.append(c)
-        elif c.heading in projects or len(projects) < (7 if shareable else 3):
+        else:
             projects.setdefault(c.heading, []).append(c)
+            scores.setdefault(c.heading, score)
+    job_text = field_text(text)
+    coverage = {
+        name: project_coverage(job_text, claims) for name, claims in projects.items()
+    }
+    selected = []
+    covered = set()
+
+    def gain(name):
+        new = [weight for key, weight in coverage[name].items() if key not in covered]
+        return (sum(weight for weight in new if weight > 1), new.count(1))
+
+    while projects and len(selected) < (7 if shareable else 3):
+        if not selected:
+            name = max(projects, key=lambda name: (scores[name], gain(name)))
+        else:
+            name = max(projects, key=lambda name: (gain(name), scores[name]))
+            if gain(name) == (0, 0):
+                break
+        claims = projects.pop(name)
+        if selected:
+            # Lead with the evidence that explains why this project earned a slot.
+            best = max(
+                range(len(claims)),
+                key=lambda i: sum(
+                    weight
+                    for key, weight in project_coverage(job_text, [claims[i]]).items()
+                    if key not in covered
+                ),
+            )
+            claims.insert(0, claims.pop(best))
+        selected.append(claims)
+        covered.update(coverage[name])
     # Reserve one bullet per selected project before adding supporting detail.
-    primary = [items[0] for items in projects.values()]
-    extra = [c for items in projects.values() for c in items[1:3]]
+    primary = [items[0] for items in selected]
+    extra = [c for items in selected for c in items[1:3]]
     return (primary + other[:6] + extra)[:20]
 
 
@@ -295,9 +360,7 @@ def assemble(job, p, picks=None):
         ):
             ordered.append((c, c.text))
     # Keep every role and certification ahead of optional supporting bullets.
-    priority = list(
-        dict.fromkeys(c.heading for c, _ in ordered if c.section == "Projects")
-    )[:3]
+    priority = list(dict.fromkeys(c.heading for c in pool if c.section == "Projects"))
     roles = list(
         dict.fromkeys(
             c.heading for c in p.claims if c.approved and c.section == "Experience"
