@@ -16,6 +16,8 @@ import {
   LayoutGrid,
   LogOut,
   Menu,
+  Moon,
+  Sun,
   RefreshCw,
   Search,
   Settings2,
@@ -37,6 +39,37 @@ import { ProfileEditor, Sources } from "./Setup";
 import "@fontsource-variable/inter/index.css";
 import "./style.css";
 
+function ThemeToggle() {
+  const [dark, setDark] = useState(
+    document.documentElement.dataset.theme === "dark",
+  );
+  const label = dark ? "Switch to light mode" : "Switch to dark mode";
+  function toggle() {
+    const theme = dark ? "light" : "dark";
+    document.documentElement.dataset.theme = theme;
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", dark ? "#f7f8fa" : "#0c121c");
+    setDark(!dark);
+    try {
+      localStorage.setItem("agogos-theme", theme);
+    } catch {
+      // The toggle still works for this page without storage.
+    }
+  }
+  return (
+    <button
+      className="theme-toggle"
+      type="button"
+      title={label}
+      aria-label={label}
+      onClick={toggle}
+    >
+      {dark ? <Sun /> : <Moon />}
+    </button>
+  );
+}
+
 function Brand() {
   return (
     <div className="brand">
@@ -49,7 +82,10 @@ function Login() {
   return (
     <main className="login">
       <div className="intro">
-        <Brand />
+        <div className="row">
+          <Brand />
+          <ThemeToggle />
+        </div>
         <div>
           <div className="eyebrow">
             <i />
@@ -588,6 +624,7 @@ function Dashboard() {
                 ? "Synced " + ago(data.synced)
                 : "Awaiting first sync"}
             </small>
+            <ThemeToggle />
             <button
               className="plain"
               aria-label="Refresh"

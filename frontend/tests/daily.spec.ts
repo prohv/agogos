@@ -109,19 +109,36 @@ test("mobile activity separates the running batch from queued jobs", async ({
       headers: { "Access-Control-Allow-Origin": "*" },
     }),
   );
-  await page.goto("/#session=test");
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  await page.goto("/?workspace#session=test");
+  await expect(page.locator("header")).toHaveCSS(
+    "background-color",
+    "rgb(21, 31, 46)",
+  );
   await expect(page.locator("link[rel=icon]")).toHaveAttribute(
     "href",
     "/agogos.svg",
   );
   await page.getByRole("button", { name: /Live activity/ }).click();
   const popup = page.getByRole("dialog");
+  await expect(popup).toHaveCSS("background-color", "rgb(21, 31, 46)");
   await expect(popup.getByText(/Example · Role 0/)).toBeVisible();
   await popup.getByRole("button", { name: /1 Queued/ }).click();
   await expect(popup.getByText(/Example · Role 1/)).toBeVisible();
   await expect(popup.getByText(/Example · Role 0/)).toHaveCount(0);
   await popup.getByRole("button", { name: "Close activity" }).click();
   await expect(popup).toBeHidden();
+  await page.getByRole("button", { name: "Switch to light mode" }).click();
+  await page.reload();
+  await expect(page.locator("header")).toHaveCSS(
+    "background-color",
+    "rgb(255, 255, 255)",
+  );
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
 });
 
 test("leads can queue for preparation and discovery is controllable", async ({
@@ -178,4 +195,21 @@ test("leads can queue for preparation and discovery is controllable", async ({
   await expect(page.getByText(/Set TAVILY_API_KEY/)).toBeVisible();
   await page.getByPlaceholder("Find a company board").fill("company501");
   await expect(page.getByText("lever:company501")).toBeVisible();
+});
+
+test("login uses device theme until overridden", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/");
+  await expect(page.locator(".login")).toHaveCSS(
+    "background-color",
+    "rgb(12, 18, 28)",
+  );
+  await page
+    .getByRole("button", { name: "Switch to light mode" })
+    .press("Enter");
+  await page.reload();
+  await expect(page.locator(".login")).toHaveCSS(
+    "background-color",
+    "rgb(250, 250, 247)",
+  );
 });

@@ -4,7 +4,22 @@
     <meta charset="utf-8" />
     <link rel="icon" type="image/svg+xml" href="/agogos.svg" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="theme-color" content="#fafaf8" />
+    <meta name="theme-color" content="#f7f8fa" />
+    <script>
+      // Apply the saved palette before the first paint, including OAuth redirects.
+      let theme = matchMedia("(prefers-color-scheme: dark)").matches
+        ? "dark"
+        : "light";
+      try {
+        const saved = localStorage.getItem("agogos-theme");
+        if (saved === "dark" || saved === "light") theme = saved;
+      } catch {
+        // Storage may be blocked.
+      }
+      document.documentElement.dataset.theme = theme;
+      document.querySelector('meta[name="theme-color"]').content =
+        theme === "dark" ? "#0c121c" : "#f7f8fa";
+    </script>
     <title>Agogos · Internship radar</title>
   </head>
   <body style="margin: 0">
