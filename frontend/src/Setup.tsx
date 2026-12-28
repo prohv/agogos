@@ -415,6 +415,17 @@ export function Sources({ data, save }: Props) {
           <Database /> Gemini usage
         </h3>
         <p>
+          Automatic résumés use local tailoring. Gemini runs when you choose
+          Generate with Gemini on an internship.
+        </p>
+        <button
+          onClick={() =>
+            save("gemini", "PUT", { paused: !data.quota.gemini_paused })
+          }
+        >
+          {data.quota.gemini_paused ? "Resume Gemini" : "Pause Gemini"}
+        </button>
+        <p>
           {data.model} ·{" "}
           {data.limit
             ? (data.quota.used || 0) + " / " + data.limit + " requests today"

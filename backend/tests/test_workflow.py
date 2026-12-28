@@ -85,17 +85,17 @@ def test_only_active_batch_is_processing(harness, monkeypatch):
     client.put("/api/profile?version=0", json=PROFILE)
     assert states() == ["prepare"] * 5
 
-    def check_batch(jobs, profile):
+    def check_batch(job):
         active = states()
         assert active.count("processing") == 3
         assert active.count("prepare") == 2
         raise RuntimeError("worker interrupted")
 
-    monkeypatch.setattr(pipeline, "rank_batch", check_batch)
+    monkeypatch.setattr(pipeline, "verify", check_batch)
     with pytest.raises(RuntimeError, match="interrupted"):
         pipeline.tick()
     assert states() == ["prepare"] * 5
-    monkeypatch.setattr(pipeline, "rank_batch", lambda jobs, p: {})
+    monkeypatch.setattr(pipeline, "verify", lambda job: True)
     pipeline.tick()
     assert states().count("ready") == 3
     assert states().count("prepare") == 2
@@ -254,7 +254,7 @@ def test_gemini_only_ranks_permitted_text(harness, monkeypatch):
         )
 
     monkeypatch.setattr(pipeline.httpx, "post", answer)
-    result = pipeline.rank_batch([job], p)
+    result = pipeline.rank_one(job, p)
     assert assemble(job, p, result[7])["bullets"][0]["text"] == "Implemented SQL queues"
 
 
@@ -590,3 +590,32 @@ def test_compact_workspace_keeps_private_fields_in_detail_endpoints(harness):
     assert client.get(f"/api/resumes/{job['resume']['id']}").json()["content"][
         "bullets"
     ]
+
+
+def test_gemini_is_manual_and_pause_preserves_previous_resume(harness, monkeypatch):
+    import main
+
+    client, sessions = harness
+    monkeypatch.setattr(main, "Session", sessions)
+    client.headers["Authorization"] = "Bearer " + auth.tokens.dumps("owner")
+    client.put("/api/feed", json={"key": KEY})
+    data = {**PROFILE, "claims": [{**PROFILE["claims"][0], "public": True}]}
+    client.put("/api/profile?version=0", json=data)
+
+    def unexpected(*args):
+        pytest.fail("Automatic processing must not call Gemini")
+
+    monkeypatch.setattr(pipeline, "rank_one", unexpected)
+    pipeline.tick()
+    [job] = client.get("/api/workspace").json()["jobs"]
+    assert job["resume"]["content"]["method"] == "Local"
+    path = f"/api/jobs/{job['id']}/gemini"
+    client.put("/api/gemini", json={"paused": True})
+    assert client.post(path).status_code == 409
+    client.put("/api/gemini", json={"paused": False})
+    monkeypatch.setattr(main, "rank_one", lambda job, p: {})
+    assert client.post(path).status_code == 503
+    monkeypatch.setattr(main, "rank_one", lambda job, p: {job.id: [("c1", 0)]})
+    assert client.post(path).is_success
+    versions = client.get(f"/api/jobs/{job['id']}/resumes").json()
+    assert [doc["method"] for doc in versions] == ["Gemini", "Local"]

@@ -79,7 +79,12 @@ export type Workspace = {
   discovery?: { groups: Record<string, string[]>; limit: number; used: number };
   synced: number;
   running?: boolean;
-  quota: { used?: number; pause?: number; day?: string };
+  quota: {
+    used?: number;
+    pause?: number;
+    day?: string;
+    gemini_paused?: boolean;
+  };
   limit: number;
   model: string;
 };

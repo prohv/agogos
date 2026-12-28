@@ -52,27 +52,20 @@ def reserve(tokens):
             1 + int(cfg.gemini_rpd * (local.hour * 60 + local.minute) / 1440),
         )
         if (
-            q.get("pause", 0) > t
+            q.get("gemini_paused", False)
+            or q.get("pause", 0) > t
             or used >= allowance
             or len(recent) >= max(1, int(cfg.gemini_rpm * 0.8))
             or sum(r[1] for r in recent) + tokens > cfg.gemini_tpm * 0.8
         ):
             return False
-        control.quota = dict(
-            scheduler=q.get("scheduler", {}),
-            search=q.get("search", {}),
-            day=day,
-            used=used + 1,
-            recent=recent + [[t, tokens]],
-        )
+        control.quota = {
+            **q,
+            "day": day,
+            "used": used + 1,
+            "recent": recent + [[t, tokens]],
+        }
         return True
-
-
-def rank_batch(jobs, p):
-    picks = {}
-    for job in jobs:
-        picks.update(rank_one(job, p))
-    return picks
 
 
 def sanitize_for_gemini(text, p):
@@ -248,7 +241,6 @@ def process(lease):
                 live.append(j)
         except (httpx.HTTPError, ValueError, AttributeError):
             pass
-    picks = rank_batch(live, p)
     with Session.begin() as db:
         if (
             db.get(Control, 1, with_for_update=True).lease != lease
@@ -268,10 +260,7 @@ def process(lease):
                     job.reasons = ["Check application link", *job.reasons]
                     db.add(Event(job_id=job.id, label="Check link"))
                 continue
-            try:
-                content = assemble(job, p, picks.get(job.id))
-            except ValueError:
-                content = assemble(job, p)
+            content = assemble(job, p)
             job.state = "ready"
             db.add(
                 Resume(

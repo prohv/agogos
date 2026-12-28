@@ -283,3 +283,69 @@ test("a stale listing remains in the resume library", async ({ page }) => {
     page.getByRole("link", { name: "Open application" }),
   ).toHaveCount(0);
 });
+
+test("Gemini pauses in Settings and runs only from the listing button", async ({
+  page,
+}) => {
+  let paused = false;
+  let requests = 0;
+  await page.route("**/api/**", (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === "/api/gemini" && request.method() === "PUT")
+      paused = request.postDataJSON().paused;
+    if (path === "/api/jobs/99/gemini" && request.method() === "POST")
+      requests++;
+    return route.fulfill({
+      headers: { "Access-Control-Allow-Origin": "*" },
+      json: {
+        jobs: [
+          {
+            id: 99,
+            state: "ready",
+            title: "Manual Gemini intern",
+            company: "Example",
+            location: "India",
+            mode: "Remote",
+            url: "https://example.org/jobs/99",
+            score: 75,
+            reasons: [],
+            outcome: "",
+          },
+        ],
+        profile: {},
+        version: 1,
+        feeds: [],
+        events: [],
+        limit: 20,
+        quota: { gemini_paused: paused },
+      },
+    });
+  });
+  await page.goto("/#session=test");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Pause Gemini", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Resume Gemini", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Discover", exact: true }).click();
+  await page.getByText("Manual Gemini intern").click();
+  await expect(
+    page.getByRole("button", { name: "Generate with Gemini" }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Resume Gemini", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Pause Gemini", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Discover", exact: true }).click();
+  await page.getByText("Manual Gemini intern").click();
+  expect(requests).toBe(0);
+  await page.getByRole("button", { name: "Generate with Gemini" }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Gemini résumé prepared" }),
+  ).toBeVisible();
+  expect(requests).toBe(1);
+});

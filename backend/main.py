@@ -10,12 +10,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 
 from auth import app, connection, owner
-from db import Control, Event, Feed, Job, Profile, Resume, now
+from db import Control, Event, Feed, Job, Profile, Resume, Session, now
 from db import settings as cfg
 from discovery import balanced, freshness_window, parse_key, work_mode
-from matching import ProfileData
+from matching import ProfileData, assemble, candidates
 from network import GROUPS, INTERVALS, search_limit, search_used
-from pipeline import MODEL, latest, match_pending, tick
+from pipeline import MODEL, latest, match_pending, rank_one, tick
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +156,7 @@ def workspace(db=Depends(connection), compact: bool = False):
         synced=control.synced,
         running=control.lease > now(),
         discovery=dict(groups=GROUPS, limit=search_limit(), used=search_used(control)),
-        quota=control.quota,
+        quota={k: v for k, v in control.quota.items() if k != "gemini_inflight"},
         model=MODEL,
         limit=cfg.gemini_rpd
         if cfg.gemini_api_key
@@ -225,6 +225,109 @@ def feed(source: Source, db=Depends(connection)):
         raise HTTPException(422, str(exc))
     db.merge(Feed(key=source.key, enabled=source.enabled))
     return {"ok": True}
+
+
+class GeminiPreference(BaseModel):
+    paused: bool
+
+
+@api.put("/gemini")
+def gemini_preference(preference: GeminiPreference, db=Depends(connection)):
+    control = db.get(Control, 1, with_for_update=True)
+    control.quota = {**control.quota, "gemini_paused": preference.paused}
+    return {"ok": True}
+
+
+@api.post("/jobs/{key}/gemini")
+def generate_with_gemini(key: int):
+    with Session.begin() as db:
+        control = db.get(Control, 1, with_for_update=True)
+        if control.quota.get("gemini_paused"):
+            raise HTTPException(409, "Resume Gemini access in Settings first.")
+        job = db.get(Job, key)
+        profile = latest(db)
+        if not job:
+            raise HTTPException(404)
+        if (
+            not profile
+            or job.state != "ready"
+            or job.outcome
+            or job.dismissed
+            or job.misses
+            or now() - job.verified > freshness_window(job.feed)
+        ):
+            raise HTTPException(
+                409, "Choose a fresh internship with a prepared résumé."
+            )
+        p = ProfileData(**profile.data)
+        if not candidates(job, p, shareable=True):
+            raise HTTPException(
+                409, "Allow Gemini to use relevant evidence in your profile first."
+            )
+        inflight = {
+            k: v
+            for k, v in control.quota.get("gemini_inflight", {}).items()
+            if v["until"] > now()
+        }
+        marker = str(key)
+        if marker in inflight:
+            raise HTTPException(409, "Gemini is already working on this résumé.")
+        request_id = secrets.token_hex(16)
+        inflight[marker] = {"id": request_id, "until": now() + 90}
+        control.quota = {**control.quota, "gemini_inflight": inflight}
+    try:
+        picks = rank_one(job, p).get(key)
+        if not picks:
+            raise HTTPException(
+                503,
+                "Gemini returned no usable selections or its budget is unavailable. Your local résumé is still available.",
+            )
+        try:
+            content = assemble(job, p, picks)
+        except ValueError as exc:
+            raise HTTPException(
+                503,
+                "Gemini returned an invalid selection. Your local résumé is still available.",
+            ) from exc
+        with Session.begin() as db:
+            control = db.get(Control, 1, with_for_update=True)
+            current = db.get(Job, key, with_for_update=True)
+            request = control.quota.get("gemini_inflight", {}).get(marker, {})
+            if (
+                request.get("id") != request_id
+                or control.quota.get("gemini_paused")
+                or not current
+                or current.revision != job.revision
+                or current.state != "ready"
+                or current.dismissed
+                or current.outcome
+                or latest(db).id != profile.id
+            ):
+                raise HTTPException(
+                    409,
+                    "The listing, profile, or Gemini setting changed. Your previous résumé is still available.",
+                )
+            db.add(
+                Resume(
+                    job_id=key,
+                    profile_id=profile.id,
+                    revision=job.revision,
+                    content=content,
+                )
+            )
+            db.add(Event(job_id=key, label="Gemini résumé prepared"))
+        return {"ok": True}
+    finally:
+        with Session.begin() as db:
+            control = db.get(Control, 1, with_for_update=True)
+            inflight = control.quota.get("gemini_inflight", {})
+            if inflight.get(marker, {}).get("id") == request_id:
+                control.quota = {
+                    **control.quota,
+                    "gemini_inflight": {
+                        k: v for k, v in inflight.items() if k != marker
+                    },
+                }
 
 
 @api.post("/jobs/{key}/regenerate")

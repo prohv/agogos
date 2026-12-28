@@ -226,18 +226,23 @@ function Detail({
   back,
   file,
   retryPDF,
+  geminiPaused,
+  geminiEnabled,
   save,
 }: {
   job: Job;
   back: () => void;
   file?: PDFState;
   retryPDF: () => void;
+  geminiPaused: boolean;
+  geminiEnabled: boolean;
   save: Save;
 }) {
   const [preview, show] = useState("");
   const [notes, set] = useState(j.notes);
   const [problem, error] = useState("");
   const [opening, setOpening] = useState(false);
+  const [generating, setGenerating] = useState(false);
   const [historyURL, setHistoryURL] = useState("");
   useEffect(
     () => () => {
@@ -408,12 +413,37 @@ function Detail({
       </p>
       {!!j.score && external && !j.dismissed && !j.outcome && (
         <button
-          disabled={["pending", "prepare", "processing"].includes(j.state)}
+          disabled={
+            generating || ["pending", "prepare", "processing"].includes(j.state)
+          }
           onClick={() => save("jobs/" + j.id + "/regenerate", "POST")}
         >
           <RefreshCw /> Regenerate résumé
         </button>
       )}
+      {j.state === "ready" &&
+        external &&
+        !j.dismissed &&
+        !j.outcome &&
+        geminiEnabled && (
+          <div className="line">
+            <button
+              disabled={geminiPaused || generating}
+              aria-busy={generating}
+              onClick={async () => {
+                setGenerating(true);
+                try {
+                  await save("jobs/" + j.id + "/gemini", "POST");
+                } finally {
+                  setGenerating(false);
+                }
+              }}
+            >
+              {generating ? "Generating with Gemini…" : "Generate with Gemini"}
+            </button>
+            {geminiPaused && <small>Gemini is paused in Settings.</small>}
+          </div>
+        )}
       <h3>Application record</h3>
       <p>Update after you submit on the employer website.</p>
       <div className="flex wrap">
@@ -522,6 +552,10 @@ function feedbackFor(path: string, body: unknown) {
         ? "Notification archived"
         : "Marked as read",
     ];
+  if (path === "gemini")
+    return ["Saving Gemini preference…", "Gemini preference saved"];
+  if (path.endsWith("/gemini"))
+    return ["Generating with Gemini…", "Gemini résumé prepared"];
   if (path.endsWith("/regenerate"))
     return ["Queueing résumé…", "Résumé queued"];
   if ("notes" in fields) return ["Saving notes…", "Notes saved"];
@@ -1323,6 +1357,8 @@ function Dashboard() {
                 back={() => select(0)}
                 save={save}
                 file={selected.resume ? pdfs[selected.resume.id] : undefined}
+                geminiEnabled={!!data?.limit}
+                geminiPaused={!!data?.quota?.gemini_paused}
                 retryPDF={() => {
                   if (selected.resume) retry(selected.resume.id);
                 }}
