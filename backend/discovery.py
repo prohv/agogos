@@ -277,13 +277,42 @@ def smartrecruiters(slug):
     raise ValueError("Incomplete board")
 
 
+def fill_description(row, provider, slug):
+    if row["description"]:
+        return
+    job_id = row["identity"].rsplit(":", 1)[-1]
+    if provider == "greenhouse" and job_id.isdigit():
+        endpoint = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{job_id}"
+    elif provider == "lever" and re.fullmatch(r"[a-f0-9-]{36}", job_id, re.I):
+        endpoint = f"https://api.lever.co/v0/postings/{slug}/{job_id}?mode=json"
+    else:
+        return
+    try:
+        response = httpx.get(endpoint, timeout=3)
+        response.raise_for_status()
+        data = response.json()
+        if str(data.get("id")) != job_id:
+            return
+        description = clean(data.get("content") or data.get("descriptionPlain") or "")
+        if description:
+            row["description"] = description
+            row["revision"] = hashlib.sha256(
+                (row["revision"] + description).encode()
+            ).hexdigest()
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+        return
+
+
 def fetch(key):
     provider, slug = parse_key(key)
     if provider == "smartrecruiters":
         return list(normalize(key, smartrecruiters(slug)))
     raw = download(BOARDS[provider][0].format(slug))
 
-    return list(normalize(key, json.loads(raw)))
+    rows = list(normalize(key, json.loads(raw)))
+    for row in [r for r in rows if not r["description"]][:2]:
+        fill_description(row, provider, slug)
+    return rows
 
 
 def sync(db, feed, rows, *, partial=False):
@@ -300,6 +329,18 @@ def sync(db, feed, rows, *, partial=False):
             )
         )
         rows = [r for r in rows if r["identity"] not in duplicates]
+    if partial and rows:
+        urls = {
+            j.url
+            for j in db.scalars(
+                select(Job).where(
+                    Job.feed != feed.key,
+                    Job.url.in_([r["url"] for r in rows]),
+                    Job.state.not_in(["closed", "outside"]),
+                )
+            )
+        }
+        rows = [r for r in rows if r["url"] not in urls or r["identity"] in previous]
     for fields in {r["identity"]: r for r in rows}.values():
         job = previous.pop(fields["identity"], None)
         if not job:

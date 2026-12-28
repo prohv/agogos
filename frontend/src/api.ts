@@ -78,6 +78,7 @@ export type Workspace = {
   feeds: Feed[];
   discovery?: { groups: Record<string, string[]>; limit: number; used: number };
   synced: number;
+  running?: boolean;
   quota: { used?: number; pause?: number; day?: string };
   limit: number;
   model: string;
@@ -87,8 +88,13 @@ if (location.hash.startsWith("#session=")) {
   sessionStorage.setItem("token", location.hash.slice(9));
   history.replaceState(null, "", location.pathname);
 }
-export function logout() {
+export async function logout() {
   sessionStorage.removeItem("token");
+  try {
+    if ("caches" in window) await caches.delete("agogos-pdf-v2");
+  } catch {
+    // Sign-out also works without browser storage.
+  }
   location.replace("/");
 }
 export async function api<T>(

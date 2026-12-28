@@ -5,7 +5,7 @@ import html
 import json
 import re
 from datetime import UTC, datetime
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from xml.etree import ElementTree
 
 import httpx
@@ -132,8 +132,24 @@ def lead(url, title, company, location, description="", posted=""):
         and INDIA.search(location)
     ):
         return None
+    canonical = urlunsplit(
+        (
+            parts.scheme,
+            parts.netloc.lower(),
+            parts.path.rstrip("/"),
+            urlencode(
+                sorted(
+                    (k, v)
+                    for k, v in parse_qsl(parts.query, keep_blank_values=True)
+                    if not k.lower().startswith("utm_")
+                    and k.lower() not in {"gclid", "fbclid", "gh_src", "trk"}
+                )
+            ),
+            "",
+        )
+    )
     fields = dict(
-        url=url,
+        url=canonical,
         title=clean(title),
         company=clean(company),
         location=location,
@@ -142,7 +158,7 @@ def lead(url, title, company, location, description="", posted=""):
     )
     return dict(
         **fields,
-        identity="lead:" + hashlib.sha256(url.encode()).hexdigest(),
+        identity="lead:" + hashlib.sha256(canonical.encode()).hexdigest(),
         revision=hashlib.sha256(repr(fields).encode()).hexdigest(),
     )
 

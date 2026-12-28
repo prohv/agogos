@@ -1,18 +1,68 @@
+import asyncio
+import logging
 import secrets
+from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from auth import app, connection, owner
 from db import Control, Event, Feed, Job, Profile, Resume, now
 from db import settings as cfg
-from discovery import balanced, fresh_jobs, freshness_window, parse_key, work_mode
+from discovery import balanced, freshness_window, parse_key, work_mode
 from matching import ProfileData
 from network import GROUPS, INTERVALS, search_limit, search_used
 from pipeline import MODEL, latest, match_pending, tick
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    enabled = (
+        cfg.auto_discovery
+        if cfg.auto_discovery is not None
+        else cfg.api_url.startswith("https://")
+    )
+    if not enabled:
+        yield
+        return
+    stop = asyncio.Event()
+
+    async def scheduled_runs():
+        while not stop.is_set():
+            try:
+                await asyncio.to_thread(tick, automatic=True)
+            except Exception:
+                logger.exception("Scheduled discovery failed")
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=60)
+            except TimeoutError:
+                pass
+
+    worker = asyncio.create_task(scheduled_runs())
+    try:
+        yield
+    finally:
+        stop.set()
+        await worker
+
+
+app.router.lifespan_context = lifespan
+
+
+@app.get("/api/activity", dependencies=[Depends(owner)])
+def activity(db=Depends(connection)):
+    control = db.get(Control, 1)
+    return dict(
+        synced=control.synced,
+        running=control.lease > now(),
+        scheduler=control.quota.get("scheduler", {}),
+    )
+
 
 api = APIRouter(prefix="/api", dependencies=[Depends(owner)])
 
@@ -27,7 +77,7 @@ def scheduled(authorization: str = Header("")):
 
 
 @api.get("/workspace")
-def workspace(db=Depends(connection)):
+def workspace(db=Depends(connection), compact: bool = False):
     control = db.get(Control, 1)
     profile = latest(db)
     rows = []
@@ -44,7 +94,9 @@ def workspace(db=Depends(connection)):
             )
         )
     ):
-        row = jsonable_encoder(j)
+        row = jsonable_encoder(
+            j, exclude={"description", "notes"} if compact else set()
+        )
         row["mode"] = work_mode(j)
         if j.state != "closed" and (
             j.misses or now() - j.verified > freshness_window(j.feed)
@@ -56,16 +108,35 @@ def workspace(db=Depends(connection)):
     docs = {}
     if profile:
         for resume in db.scalars(
-            select(Resume).where(Resume.profile_id == profile.id).order_by(Resume.id)
+            select(Resume).where(
+                Resume.id.in_(
+                    select(func.max(Resume.id))
+                    .where(Resume.job_id.in_([row["id"] for row in rows]))
+                    .group_by(Resume.job_id)
+                )
+            )
         ):
             docs[resume.job_id] = resume
     for row in rows:
         doc = docs.get(row["id"])
-        if row["state"] == "ready" and doc and doc.revision == row["revision"]:
-            row["resume"] = doc
+        if doc:
+            row["resume"] = (
+                {
+                    "id": doc.id,
+                    "content": {"method": doc.content.get("method", "Local")},
+                }
+                if compact
+                else doc
+            )
     return dict(
         jobs=rows,
-        profile=profile.data if profile else ProfileData(),
+        profile=(
+            {"name": profile.data.get("name", "")}
+            if compact and profile
+            else profile.data
+            if profile
+            else ProfileData()
+        ),
         version=profile.id if profile else 0,
         feeds=list(db.scalars(select(Feed).order_by(Feed.key))),
         events=list(
@@ -77,15 +148,13 @@ def workspace(db=Depends(connection)):
                     profile is not None,
                     Job.score > 0,
                     ~Job.dismissed,
-                    Job.state.in_(["ready", "unavailable"]),
-                    Job.misses == 0,
-                    fresh_jobs(),
                     Job.outcome == "",
                 )
                 .order_by(Event.id.desc())
             )
         ),
         synced=control.synced,
+        running=control.lease > now(),
         discovery=dict(groups=GROUPS, limit=search_limit(), used=search_used(control)),
         quota=control.quota,
         model=MODEL,
@@ -96,6 +165,24 @@ def workspace(db=Depends(connection)):
         and cfg.gemini_tpm
         else 0,
     )
+
+
+@api.get("/profile")
+def profile_details(db=Depends(connection)):
+    profile = latest(db)
+    return (
+        dict(version=profile.id, profile=profile.data)
+        if profile
+        else dict(version=0, profile=ProfileData())
+    )
+
+
+@api.get("/jobs/{key}/detail")
+def job_details(key: int, db=Depends(connection)):
+    job = db.get(Job, key)
+    if not job:
+        raise HTTPException(404)
+    return dict(description=job.description, notes=job.notes)
 
 
 @api.put("/profile")
@@ -140,6 +227,27 @@ def feed(source: Source, db=Depends(connection)):
     return {"ok": True}
 
 
+@api.post("/jobs/{key}/regenerate")
+def regenerate(key: int, db=Depends(connection)):
+    db.get(Control, 1, with_for_update=True)
+    job = db.get(Job, key, with_for_update=True)
+    if not job:
+        raise HTTPException(404)
+    if (
+        job.outcome
+        or job.dismissed
+        or job.score <= 0
+        or job.state in ("closed", "outside", "archive")
+    ):
+        raise HTTPException(409, "This listing cannot be queued for regeneration.")
+    if job.misses or now() - job.verified > freshness_window(job.feed):
+        raise HTTPException(409, "Refresh the listing before regenerating.")
+    if job.state != "processing":
+        job.state = "pending"
+        job.attempts = job.next_attempt = 0
+    return {"ok": True}
+
+
 class Change(BaseModel):
     saved: bool | None = None
     dismissed: bool | None = None
@@ -167,6 +275,19 @@ def change(key: int, data: Change, db=Depends(connection)):
     for k, v in data.model_dump(exclude_none=True, exclude={"submitted"}).items():
         setattr(j, k, v)
     return {"ok": True}
+
+
+@api.get("/jobs/{key}/resumes")
+def resume_versions(key: int, db=Depends(connection)):
+    if not db.get(Job, key):
+        raise HTTPException(404)
+    versions = db.scalars(
+        select(Resume).where(Resume.job_id == key).order_by(Resume.id.desc())
+    )
+    return [
+        dict(id=doc.id, created=doc.created, method=doc.content.get("method", "Local"))
+        for doc in versions
+    ]
 
 
 @api.get("/resumes/{key}")

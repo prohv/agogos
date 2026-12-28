@@ -4,7 +4,43 @@ import type { TeX } from "@lsd-cat/tstex";
 import { template, checkText, minimumCount, type Content } from "./template";
 GlobalWorkerOptions.workerSrc = worker;
 let engine: TeX | undefined;
+const cacheName = "agogos-pdf-v2";
 export async function compile(c: Content) {
+  let cache: Cache | undefined;
+  let key = "";
+  try {
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(JSON.stringify(c)),
+    );
+    key = new URL(
+      "/pdf-cache/" +
+        Array.from(new Uint8Array(digest), (n) =>
+          n.toString(16).padStart(2, "0"),
+        ).join(""),
+      location.origin,
+    ).href;
+    cache = await caches.open(cacheName);
+    const hit = await cache.match(key);
+    if (hit) return URL.createObjectURL(await hit.blob());
+  } catch {
+    cache = undefined;
+  }
+  const url = await render(c);
+  if (cache && sessionStorage.getItem("token")) {
+    try {
+      const keys = await cache.keys();
+      for (const old of keys.slice(0, Math.max(0, keys.length - 39)))
+        await cache.delete(old);
+      await cache.put(key, await fetch(url));
+    } catch {
+      // Storage can be unavailable or full.
+    }
+  }
+  return url;
+}
+
+async function render(c: Content) {
   const path = "/engine/index.js";
   const lib: typeof import("@lsd-cat/tstex") = await import(
     /* @vite-ignore */ path

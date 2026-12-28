@@ -156,15 +156,19 @@ function status(job: Job, file?: PDFState) {
   if (job.state === "incomplete") return "Profile incomplete";
   if (job.state === "stale" || job.state === "unavailable")
     return "Link unavailable";
-  if (file?.url) return "Ready to apply";
   if (job.state === "processing" || file?.active) return "Processing";
+  if (file?.url && job.state === "ready") return "Ready to apply";
   return "Queued";
 }
 function usePdfs(jobs: Job[], focus: number) {
   const [pdfs, set] = useState<Record<number, PDFState>>({});
   const busy = useRef(false);
   const queue = jobs
-    .filter((j) => j.resume && !j.dismissed && !j.outcome)
+    .filter(
+      (j) =>
+        j.resume &&
+        (j.id === focus || (j.state === "ready" && !j.dismissed && !j.outcome)),
+    )
     .sort((a, b) => Number(b.id === focus) - Number(a.id === focus));
   const next = queue.find((j) => !pdfs[j.resume!.id])?.resume;
   useEffect(() => {
@@ -172,7 +176,12 @@ function usePdfs(jobs: Job[], focus: number) {
     busy.current = true;
     set((prev) => ({ ...prev, [next.id]: { active: true } }));
     import("./pdf")
-      .then((m) => m.compile(next.content))
+      .then(async (m) => {
+        const doc = Array.isArray(next.content.bullets)
+          ? next
+          : await api<Resume>("resumes/" + next.id);
+        return m.compile(doc.content);
+      })
       .then((url) => ({ url }))
       .catch((e) => ({ error: e.message }))
       .then((result) => {
@@ -182,10 +191,28 @@ function usePdfs(jobs: Job[], focus: number) {
   }, [next, pdfs]);
   useEffect(() => {
     const current = new Set(jobs.map((j) => j.resume?.id));
-    for (const [id, file] of Object.entries(pdfs))
-      if (!current.has(+id) && file.url) URL.revokeObjectURL(file.url);
+    const expired = Object.entries(pdfs).filter(
+      ([id, file]) => !current.has(+id) && !file.active,
+    );
+    if (!expired.length) return;
+    for (const [, file] of expired) if (file.url) URL.revokeObjectURL(file.url);
+    set((prev) =>
+      Object.fromEntries(
+        Object.entries(prev).filter(
+          ([id]) => !expired.some(([key]) => key === id),
+        ),
+      ),
+    );
   }, [jobs, pdfs]);
-  return pdfs;
+  function retry(id: number) {
+    set((prev) => {
+      if (!prev[id]?.error) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }
+  return { pdfs, retry };
 }
 function Initial({ job }: { job: Job }) {
   return (
@@ -198,24 +225,44 @@ function Detail({
   job: j,
   back,
   file,
+  retryPDF,
   save,
 }: {
   job: Job;
   back: () => void;
   file?: PDFState;
+  retryPDF: () => void;
   save: Save;
 }) {
   const [preview, show] = useState("");
   const [notes, set] = useState(j.notes);
   const [problem, error] = useState("");
   const [opening, setOpening] = useState(false);
+  const [historyURL, setHistoryURL] = useState("");
+  useEffect(
+    () => () => {
+      if (historyURL) URL.revokeObjectURL(historyURL);
+    },
+    [historyURL],
+  );
   const update = (v: object) => save("jobs/" + j.id, "PATCH", v);
-  async function historical() {
+  const [versions, setVersions] =
+    useState<{ id: number; created: number; method: string }[]>();
+  async function loadVersions() {
+    try {
+      setVersions(await api("jobs/" + j.id + "/resumes"));
+    } catch {
+      error("Could not load résumé versions.");
+    }
+  }
+  async function historical(version: number) {
     setOpening(true);
     error("");
     try {
-      const doc = await api<Resume>("resumes/" + j.submitted);
-      show(await (await import("./pdf")).compile(doc.content));
+      const doc = await api<Resume>("resumes/" + version);
+      const url = await (await import("./pdf")).compile(doc.content);
+      setHistoryURL(url);
+      show(url);
     } catch {
       error("Unable to compile saved resume");
     } finally {
@@ -293,6 +340,11 @@ function Detail({
           : "Posting date unknown"}{" "}
         · Discovered {ago(j.seen)}
       </p>
+      {file?.error && (
+        <button onClick={retryPDF}>
+          <RefreshCw /> Retry PDF
+        </button>
+      )}
       {j.resume && (
         <p>
           {j.resume.content.method} selection ·{" "}
@@ -344,10 +396,24 @@ function Detail({
           </span>
         ))}
       </div>
+      {!external && (
+        <p role="status">
+          This listing is stale or closed. You can still download its saved
+          résumé.
+        </p>
+      )}
       <h3>Job description</h3>
       <p className="description">
         {j.description || "See the official listing for details."}
       </p>
+      {!!j.score && external && !j.dismissed && !j.outcome && (
+        <button
+          disabled={["pending", "prepare", "processing"].includes(j.state)}
+          onClick={() => save("jobs/" + j.id + "/regenerate", "POST")}
+        >
+          <RefreshCw /> Regenerate résumé
+        </button>
+      )}
       <h3>Application record</h3>
       <p>Update after you submit on the employer website.</p>
       <div className="flex wrap">
@@ -357,8 +423,7 @@ function Detail({
           onChange={(e) =>
             update({
               outcome: e.target.value,
-              submitted:
-                e.target.value && !j.outcome && file?.url ? j.resume?.id : null,
+              submitted: e.target.value && !j.outcome ? j.resume?.id : null,
             })
           }
         >
@@ -370,12 +435,51 @@ function Detail({
           )}
         </select>
         {j.submitted && (
-          <button onClick={historical} disabled={opening} aria-busy={opening}>
+          <button
+            onClick={() => historical(j.submitted!)}
+            disabled={opening}
+            aria-busy={opening}
+          >
             <FileText />
             {opening ? "Preparing PDF…" : "Saved version"}
           </button>
         )}
       </div>
+      {j.resume && (
+        <details
+          onToggle={(e) => {
+            if (e.currentTarget.open && !versions) loadVersions();
+          }}
+        >
+          <summary>Résumé version history</summary>
+          {versions?.map((v) => (
+            <div key={v.id} className="row line wrap">
+              <span>
+                {new Date(v.created * 1000).toLocaleString()} · {v.method}
+                {v.id === j.submitted
+                  ? " · Submitted"
+                  : v.id === j.resume?.id
+                    ? " · Latest"
+                    : ""}
+              </span>
+              <div className="flex wrap">
+                <button disabled={opening} onClick={() => historical(v.id)}>
+                  Preview
+                </button>
+                {j.outcome && v.id !== j.submitted && (
+                  <button
+                    onClick={() =>
+                      update({ outcome: j.outcome, submitted: v.id })
+                    }
+                  >
+                    Mark as submitted version
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </details>
+      )}
       <p>{problem}</p>
       <textarea
         placeholder="Private notes"
@@ -394,6 +498,8 @@ const pages = [
   "Applications",
   "Profile",
   "Settings",
+  "Overview",
+  "Résumés",
 ];
 const icons = [
   LayoutGrid,
@@ -402,6 +508,8 @@ const icons = [
   BriefcaseBusiness,
   UserRound,
   Settings2,
+  LayoutGrid,
+  FileText,
 ];
 function feedbackFor(path: string, body: unknown) {
   const fields = (body ?? {}) as Record<string, unknown>;
@@ -414,6 +522,8 @@ function feedbackFor(path: string, body: unknown) {
         ? "Notification archived"
         : "Marked as read",
     ];
+  if (path.endsWith("/regenerate"))
+    return ["Queueing résumé…", "Résumé queued"];
   if ("notes" in fields) return ["Saving notes…", "Notes saved"];
   if ("saved" in fields)
     return [
@@ -433,6 +543,16 @@ function Dashboard() {
   const [error, fail] = useState("");
   const [page, go] = useState(0);
   const [focus, select] = useState(0);
+  const [listPage, setListPage] = useState(0);
+  const [sort, setSort] = useState("Match");
+  const [profileDetails, setProfileDetails] =
+    useState<Pick<Workspace, "version" | "profile">>();
+  const [detail, setDetail] = useState<{
+    id: number;
+    description: string;
+    notes: string;
+  }>();
+
   const [filter, choose] = useState("All");
   const [query, search] = useState("");
   const [mode, setMode] = useState("All modes");
@@ -453,13 +573,13 @@ function Dashboard() {
     return () => clearTimeout(timer);
   }, [notice]);
   const jobs = data?.jobs || [];
-  const pdfs = usePdfs(jobs, focus);
+  const { pdfs, retry } = usePdfs(jobs, focus);
   const refresh = async (manual = false) => {
     const id = ++request.current;
     if (manual) notify({ kind: "busy", text: "Refreshing workspace…" });
     busy(true);
     try {
-      const workspace = await api<Workspace>("workspace");
+      const workspace = await api<Workspace>("workspace?compact=true");
       if (id !== request.current) return false;
       set(workspace);
       fail("");
@@ -481,15 +601,33 @@ function Dashboard() {
     refresh();
   }, []);
   useEffect(() => {
-    if (loading) return;
+    if (loading || !data) return;
+    let active = true;
     const timer = setInterval(
-      () => {
-        if (!document.hidden) refresh();
+      async () => {
+        if (document.hidden) return;
+        try {
+          const state = await api<{ synced: number; running: boolean }>(
+            "activity",
+          );
+          if (
+            active &&
+            (state.synced !== data.synced ||
+              state.running !== data.running ||
+              (state.running && !processing))
+          )
+            refresh();
+        } catch {
+          if (active && !activity) refresh();
+        }
       },
-      processing || activity ? 5000 : 120000,
+      processing || activity ? 5000 : 30000,
     );
-    return () => clearInterval(timer);
-  }, [processing, activity, loading]);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [processing, activity, loading, data]);
   const save: Save = async (path, method = "PATCH", body) => {
     const key = path + JSON.stringify(body);
     if (pending.current.has(key)) return false;
@@ -525,6 +663,57 @@ function Dashboard() {
     open(false);
   };
   const selected = jobs.find((j) => j.id === focus);
+  const selectedRevision = selected?.revision;
+  useEffect(() => {
+    setListPage(0);
+  }, [page, query, mode, filter, sort]);
+  useEffect(() => {
+    if (page !== 4 || !data) return;
+    let active = true;
+    api<Pick<Workspace, "version" | "profile">>("profile")
+      .then((result) => {
+        if (active) setProfileDetails(result);
+      })
+      .catch(() => {
+        if (active) fail("Could not load the master profile.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [page, data?.version]);
+  useEffect(() => {
+    if (!focus) return;
+    let active = true;
+    api<{ description: string; notes: string }>("jobs/" + focus + "/detail")
+      .then((result) => {
+        if (active)
+          setDetail({
+            id: focus,
+            description: result.description || "",
+            notes: result.notes || "",
+          });
+      })
+      .catch(() => {
+        if (active) fail("Could not load listing details.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [focus, selectedRevision]);
+  useEffect(() => {
+    if (!focus) return;
+    function close(e: KeyboardEvent) {
+      if (
+        e.key === "Escape" &&
+        !document.querySelector("dialog[open]") &&
+        !document.querySelector(".overlay")
+      ) {
+        select(0);
+      }
+    }
+    document.addEventListener("keydown", close);
+    return () => document.removeEventListener("keydown", close);
+  }, [focus]);
   const unread = data?.events.filter((e) => !e.read).length || 0;
   const filters =
     page === 1
@@ -543,7 +732,11 @@ function Dashboard() {
   const count = (name: string) => work.filter((j) => group(j) === name).length;
   const activeCount = count("Processing");
   const pendingPDFs = work.filter(
-    (j) => j.resume && !pdfs[j.resume.id]?.url && !pdfs[j.resume.id]?.error,
+    (j) =>
+      j.state === "ready" &&
+      j.resume &&
+      !pdfs[j.resume.id]?.url &&
+      !pdfs[j.resume.id]?.error,
   ).length;
   const failedPDFs = count("PDF failed");
   const showPDFStatus =
@@ -556,32 +749,65 @@ function Dashboard() {
   const filtered = jobs.filter(
     (j) =>
       (mode === "All modes" || j.mode === mode) &&
-      (page === 2
-        ? j.saved
-        : page === 3
-          ? j.outcome
-          : !j.outcome &&
-            (filter === "All"
-              ? group(j) !== "Archived"
-              : filter === "Leads"
-                ? j.feed?.startsWith("network:") && group(j) !== "Archived"
-                : filter === "Blocked"
-                  ? [
-                      "Profile incomplete",
-                      "PDF failed",
-                      "Link unavailable",
-                    ].includes(group(j))
-                  : group(j) === filter)) &&
+      (page === 7
+        ? !!j.resume
+        : page === 2
+          ? j.saved
+          : page === 3
+            ? j.outcome
+            : !j.outcome &&
+              (filter === "All"
+                ? group(j) !== "Archived"
+                : filter === "Leads"
+                  ? j.feed?.startsWith("network:") && group(j) !== "Archived"
+                  : filter === "Blocked"
+                    ? [
+                        "Profile incomplete",
+                        "PDF failed",
+                        "Link unavailable",
+                      ].includes(group(j))
+                    : group(j) === filter)) &&
       (j.title + " " + j.company + " " + j.location)
         .toLowerCase()
         .includes(query.toLowerCase()),
   );
+  filtered.sort((a, b) =>
+    sort === "Newest" ? b.seen - a.seen : b.score - a.score,
+  );
+  const groups = new Map<string, Job[]>();
+  for (const job of filtered) {
+    const identity = [job.company, job.title, job.location]
+      .map((value) => (value || "").trim().toLowerCase().replace(/\s+/g, " "))
+      .join("|");
+    const cluster = groups.get(identity) || [];
+    cluster.push(job);
+    groups.set(identity, cluster);
+  }
+  const hidden = new Set<number>();
+  if (page === 0 && filter === "All")
+    for (const cluster of groups.values()) {
+      const official = cluster.find(
+        (job) =>
+          job.feed &&
+          !job.feed.startsWith("network:") &&
+          !["closed", "stale", "archive"].includes(job.state),
+      );
+      if (!official) continue;
+      for (const job of cluster)
+        if (job.feed?.startsWith("network:") && !job.saved && !job.outcome)
+          hidden.add(job.id);
+    }
+  const listings = filtered.filter((job) => !hidden.has(job.id));
+  const pageCount = Math.max(1, Math.ceil(listings.length / 20));
+  const shownPage = Math.min(listPage, pageCount - 1);
+  const visibleJobs = listings.slice(shownPage * 20, shownPage * 20 + 20);
   return (
-    <div className="shell">
+    <div className={"shell" + (selected ? " has-detail" : "")}>
       <aside className={menu ? "open" : ""}>
         <Brand />
         <div className="eyebrow">WORKSPACE</div>
-        {pages.map((p, i) => {
+        {[6, 0, 7, 2, 3, 1, 4, 5].map((i) => {
+          const p = pages[i];
           const Icon = icons[i];
           return (
             <button
@@ -769,30 +995,99 @@ function Dashboard() {
             <p>
               {loading ? "Loading workspace…" : "Check the backend connection."}
             </p>
-          ) : selected ? (
-            <Detail
-              key={focus}
-              job={selected}
-              back={() => select(0)}
-              save={save}
-              file={selected.resume ? pdfs[selected.resume.id] : undefined}
-            />
           ) : page === 4 ? (
-            <ProfileEditor data={data} save={save} />
+            profileDetails ? (
+              <ProfileEditor
+                data={{ ...data, ...profileDetails }}
+                save={save}
+              />
+            ) : (
+              <p>Loading profile…</p>
+            )
           ) : page === 5 ? (
             <Sources data={data} save={save} />
+          ) : page === 6 ? (
+            <>
+              <h2>Overview</h2>
+              <div className="overview-stats">
+                <section className="panel">
+                  <small>Matching opportunities</small>
+                  <h3>
+                    {
+                      work.filter(
+                        (j) =>
+                          !["stale", "closed", "archive"].includes(j.state),
+                      ).length
+                    }
+                  </h3>
+                </section>
+                <section className="panel">
+                  <small>Prepared résumés</small>
+                  <h3>{jobs.filter((j) => j.resume).length}</h3>
+                </section>
+                <section className="panel">
+                  <small>Applications</small>
+                  <h3>{jobs.filter((j) => j.outcome).length}</h3>
+                </section>
+              </div>
+              <div className="overview-columns">
+                <section className="panel">
+                  <h3>Daily shortlist</h3>
+                  {work
+                    .filter(
+                      (j) =>
+                        j.score > 0 &&
+                        !["stale", "closed", "archive", "unavailable"].includes(
+                          j.state,
+                        ),
+                    )
+                    .sort((a, b) => b.score - a.score || b.seen - a.seen)
+                    .slice(0, 5)
+                    .map((j) => (
+                      <button
+                        className="entry shortlist-row"
+                        key={j.id}
+                        onClick={() => select(j.id)}
+                      >
+                        <span>
+                          <strong>{j.title}</strong>
+                          <small>
+                            {j.company} · {j.mode}
+                            {j.reasons.length > 0 && " · " + j.reasons[0]}
+                          </small>
+                        </span>
+                        <span className="score">{j.score}</span>
+                      </button>
+                    ))}
+                </section>
+                <section className="panel">
+                  <h3>Discovery health</h3>
+                  <p>Last completed {ago(data.synced).toLowerCase()}</p>
+                  {(!data.synced || Date.now() / 1000 - data.synced > 1200) && (
+                    <p role="alert">Discovery is overdue.</p>
+                  )}
+                  <p>
+                    {data.feeds.filter((f) => f.success).length} sources checked
+                    successfully
+                  </p>
+                  <p>
+                    {data.feeds.filter((f) => f.error).length} sources reporting
+                    errors
+                  </p>
+                  <button onClick={() => navigate(5)}>View sources</button>
+                </section>
+              </div>
+            </>
           ) : (
             <>
               <div className="row wrap">
                 <h2>
-                  {
-                    [
-                      "Internships in India",
-                      "Notifications",
-                      "Saved roles",
-                      "Applications",
-                    ][page]
-                  }
+                  {[
+                    "Internships in India",
+                    "Notifications",
+                    "Saved roles",
+                    "Applications",
+                  ][page] || pages[page]}
                 </h2>
                 {page === 1 ? (
                   <button onClick={() => save("events")}>
@@ -801,6 +1096,14 @@ function Dashboard() {
                   </button>
                 ) : (
                   <div className="flex wrap">
+                    <select
+                      aria-label="Sort listings"
+                      value={sort}
+                      onChange={(e) => setSort(e.target.value)}
+                    >
+                      <option>Match</option>
+                      <option>Newest</option>
+                    </select>
                     <select
                       value={mode}
                       aria-label="Work mode"
@@ -920,8 +1223,21 @@ function Dashboard() {
                       )}
                     </div>
                   )}
-                  {filtered.map((j) => (
-                    <div key={j.id} className="row item">
+                  {visibleJobs.length > 0 && (
+                    <div className="listing-labels" aria-hidden="true">
+                      <span>Internship</span>
+                      <span>Status</span>
+                      <span>Match</span>
+                    </div>
+                  )}
+                  {visibleJobs.map((j) => (
+                    <div
+                      key={j.id}
+                      className={
+                        "row item listing-row" +
+                        (j.id === focus ? " selected-listing" : "")
+                      }
+                    >
                       <button className="entry" onClick={() => select(j.id)}>
                         <Initial job={j} />
                         <div>
@@ -930,12 +1246,14 @@ function Dashboard() {
                             {j.company} · {j.location || "Unknown location"} ·{" "}
                             {ago(j.seen)}
                           </p>
-                          {j.feed?.startsWith("network:") && (
-                            <span className="tag">Third-party</span>
-                          )}{" "}
-                          <span className="tag">{j.outcome || group(j)}</span>{" "}
-                          <span className="tag">{j.mode || "Unspecified"}</span>
+                          <small>
+                            {j.mode || "Unspecified"}
+                            {j.feed?.startsWith("network:") && " · Third-party"}
+                          </small>
                         </div>
+                        <span className="listing-status">
+                          {j.outcome || group(j)}
+                        </span>
                         {j.reasons.length > 0 && (
                           <div className="score">
                             {j.score}
@@ -967,7 +1285,56 @@ function Dashboard() {
               )}
             </>
           )}
+          {page !== 1 &&
+            page !== 4 &&
+            page !== 5 &&
+            page !== 6 &&
+            pageCount > 1 && (
+              <nav aria-label="Listing pages" className="row listing-pages">
+                <button
+                  disabled={shownPage === 0}
+                  onClick={() => setListPage(shownPage - 1)}
+                >
+                  Previous
+                </button>
+                <small>
+                  Page {shownPage + 1} of {pageCount} · {listings.length}{" "}
+                  listings
+                </small>
+                <button
+                  disabled={shownPage + 1 === pageCount}
+                  onClick={() => setListPage(shownPage + 1)}
+                >
+                  Next
+                </button>
+              </nav>
+            )}
         </article>
+        {selected && (
+          <section className="listing-drawer" aria-label="Internship details">
+            {detail?.id === selected.id ? (
+              <Detail
+                key={focus}
+                job={{
+                  ...selected,
+                  description: detail.description,
+                  notes: detail.notes,
+                }}
+                back={() => select(0)}
+                save={save}
+                file={selected.resume ? pdfs[selected.resume.id] : undefined}
+                retryPDF={() => {
+                  if (selected.resume) retry(selected.resume.id);
+                }}
+              />
+            ) : (
+              <div className="panel">
+                <button onClick={() => select(0)}>Back</button>
+                <p>Loading listing details…</p>
+              </div>
+            )}
+          </section>
+        )}
       </main>
     </div>
   );

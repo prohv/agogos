@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     owner_email: str = ""
     session_secret: str = ""
     cron_secret: str = ""
+    auto_discovery: bool | None = None
     gemini_api_key: str = ""
     gemini_unbilled: bool = False
     gemini_rpm: int = 0

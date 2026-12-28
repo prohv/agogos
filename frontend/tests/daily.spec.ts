@@ -76,7 +76,7 @@ test("open workspace, verify one page, open application without changing status"
   await page.keyboard.press("Escape");
   await expect(activity).toBeHidden();
   await page.getByText("Open application").click();
-  await expect(page.getByRole("combobox")).toHaveValue("");
+  await expect(page.getByLabel("Application status")).toHaveValue("");
   expect(calls).toEqual([]);
   await page.setViewportSize({ width: 390, height: 844 });
   expect(
@@ -88,7 +88,7 @@ test("mobile activity separates the running batch from queued jobs", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.route("**/api/workspace", (route) =>
+  await page.route("**/api/workspace*", (route) =>
     route.fulfill({
       json: {
         jobs: ["processing", "prepare"].map((state, id) => ({
@@ -115,7 +115,7 @@ test("mobile activity separates the running batch from queued jobs", async ({
   await page.goto("/?workspace#session=test");
   await expect(page.locator("header")).toHaveCSS(
     "background-color",
-    "rgb(21, 31, 46)",
+    "rgb(28, 32, 40)",
   );
   await expect(page.locator("link[rel=icon]")).toHaveAttribute(
     "href",
@@ -123,7 +123,7 @@ test("mobile activity separates the running batch from queued jobs", async ({
   );
   await page.getByRole("button", { name: /Live activity/ }).click();
   const popup = page.getByRole("dialog");
-  await expect(popup).toHaveCSS("background-color", "rgb(21, 31, 46)");
+  await expect(popup).toHaveCSS("background-color", "rgb(28, 32, 40)");
   await expect(popup.getByText(/Example · Role 0/)).toBeVisible();
   await popup.getByRole("button", { name: /1 Queued/ }).click();
   await expect(popup.getByText(/Example · Role 1/)).toBeVisible();
@@ -144,7 +144,7 @@ test("mobile activity separates the running batch from queued jobs", async ({
 test("leads can queue for preparation and discovery is controllable", async ({
   page,
 }) => {
-  await page.route("**/api/workspace", (route) =>
+  await page.route("**/api/workspace*", (route) =>
     route.fulfill({
       headers: { "Access-Control-Allow-Origin": "*" },
       json: {
@@ -187,6 +187,12 @@ test("leads can queue for preparation and discovery is controllable", async ({
   await page.goto("/?test=1#session=test");
   await page.getByRole("button", { name: "Leads", exact: true }).click();
   await expect(page.getByRole("link", { name: "Himalayas" })).toBeVisible();
+  await page.route("**/api/jobs/42/detail", (route) =>
+    route.fulfill({
+      headers: { "Access-Control-Allow-Origin": "*" },
+      json: { description: "", notes: "" },
+    }),
+  );
   await page.getByText("SDE Intern").click();
   await expect(page.getByRole("link", { name: "View listing" })).toBeVisible();
   await expect(page.getByText("Queued for resume preparation.")).toBeVisible();
@@ -212,4 +218,68 @@ test("login uses device theme until overridden", async ({ page }) => {
     "background-color",
     "rgb(250, 250, 247)",
   );
+});
+
+test("a stale listing remains in the resume library", async ({ page }) => {
+  await page.route("**/api/workspace*", (route) =>
+    route.fulfill({
+      headers: { "Access-Control-Allow-Origin": "*" },
+      json: {
+        jobs: [
+          {
+            id: 88,
+            state: "stale",
+            title: "Stored internship",
+            company: "Example",
+            location: "India",
+            mode: "Remote",
+            url: "https://example.org/jobs/88",
+            score: 75,
+            reasons: [],
+            notes: "",
+            outcome: "",
+            resume: {
+              id: 12,
+              content: {
+                name: "Test Student",
+                contact: "student@example.org",
+                education: "B.Tech",
+                method: "Local",
+                skills: ["SQL"],
+                bullets: [
+                  {
+                    id: "project",
+                    section: "Projects",
+                    heading: "Database",
+                    text: "Built a SQL service.",
+                  },
+                ],
+              },
+            },
+          },
+        ],
+        version: 1,
+        profile: {},
+        feeds: [],
+        events: [],
+        quota: {},
+        limit: 0,
+      },
+    }),
+  );
+  await page.route("**/api/jobs/88/detail", (route) =>
+    route.fulfill({
+      headers: { "Access-Control-Allow-Origin": "*" },
+      json: { notes: "", description: "" },
+    }),
+  );
+  await page.goto("/#session=test");
+  await page.getByRole("button", { name: "Résumés", exact: true }).click();
+  await page.getByText("Stored internship").click();
+  await expect(
+    page.getByRole("link", { name: "PDF", exact: true }),
+  ).toBeVisible({ timeout: 20000 });
+  await expect(
+    page.getByRole("link", { name: "Open application" }),
+  ).toHaveCount(0);
 });

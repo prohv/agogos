@@ -70,6 +70,10 @@ def evaluate(job, p):
     text = title + " " + job.description.lower()
     if any(contains(text, x) for x in p.exclusions):
         return "archive", 0, ["Excluded keyword"]
+    if re.search(r"\bph\.?d\.?(?: student)?\b", title):
+        education = p.education.lower()
+        if not re.search(r"\bph\.?d\.?|doctorate|doctoral\b", education):
+            return "archive", 0, ["Doctoral internship conflicts with education"]
     location = job.location
     place = any(contains(location, x) for x in p.locations)
     gaps = []
@@ -181,7 +185,7 @@ def field_text(value):
     return re.sub(r"\bcyber\s*security\b", "security", value)
 
 
-def candidates(job, p):
+def candidates(job, p, *, shareable=False):
     title = field_text(job.title)
     text = job.title + " " + job.description
     description = field_text(job.description)
@@ -211,7 +215,12 @@ def candidates(job, p):
         return domain + min(6, sum(contains(text, t) for t in set(c.tags)))
 
     ranked = sorted(
-        ((relevance(c), c) for c in p.claims if c.approved), key=lambda pair: -pair[0]
+        (
+            (relevance(c), c)
+            for c in p.claims
+            if c.approved and (not shareable or c.public)
+        ),
+        key=lambda pair: -pair[0],
     )
     projects = {}
     other = []
@@ -220,21 +229,48 @@ def candidates(job, p):
             continue
         if c.section != "Projects":
             other.append(c)
-        elif c.heading in projects or len(projects) < 3:
+        elif c.heading in projects or len(projects) < (7 if shareable else 3):
             projects.setdefault(c.heading, []).append(c)
     # Reserve one bullet per selected project before adding supporting detail.
     primary = [items[0] for items in projects.values()]
     extra = [c for items in projects.values() for c in items[1:3]]
-    return primary + other[:6] + extra
+    return (primary + other[:6] + extra)[:20]
+
+
+def grounded_wording(proposed, original):
+    """Allow stylistic edits with identical claims, numbers, and qualifiers."""
+    if not isinstance(proposed, str) or not proposed.strip() or len(proposed) > 400:
+        return original
+    # A shortlist of equivalent verbs gives the model room to tighten phrasing.
+    synonyms = {
+        "developed": "built",
+        "created": "built",
+        "implemented": "built",
+        "utilized": "used",
+        "leveraged": "used",
+        "decreased": "reduced",
+    }
+
+    def facts(text):
+        text = re.sub(r"\b(?:in order to|with the aim of)\b", "to", text.casefold())
+        tokens = re.findall(r"[\w]+|[.%+<>=/#-]", text.rstrip("."))
+        # Limit interchangeable action verbs to sentence starts.
+        if tokens:
+            tokens[0] = synonyms.get(tokens[0], tokens[0])
+        return tokens
+
+    return proposed.strip() if facts(proposed) == facts(original) else original
 
 
 def assemble(job, p, picks=None):
     pool = candidates(job, p)
     if not pool:
         raise ValueError("No approved evidence")
-    choices = {c.id: c for c in pool}
+    choices = {
+        c.id: c for c in [*pool, *(candidates(job, p, shareable=True) if picks else [])]
+    }
     ordered = []
-    for key, index in picks or []:
+    for key, index, *rewrite in picks or []:
         if (
             key not in choices
             or not isinstance(index, int)
@@ -242,7 +278,11 @@ def assemble(job, p, picks=None):
         ):
             raise ValueError("Unknown evidence")
         c = choices.pop(key)
-        ordered.append((c, [c.text, *c.variants][index]))
+        original = [c.text, *c.variants][index]
+        text = (
+            grounded_wording(rewrite[0], original) if rewrite and c.public else original
+        )
+        ordered.append((c, text))
     ordered.extend((c, c.text) for c in choices.values())
     # Supplement the matched pool only after relevance has been established.
     # Otherwise unrelated jobs could qualify on the strength of a fixed role.
@@ -255,7 +295,9 @@ def assemble(job, p, picks=None):
         ):
             ordered.append((c, c.text))
     # Keep every role and certification ahead of optional supporting bullets.
-    priority = list(dict.fromkeys(c.heading for c in pool if c.section == "Projects"))
+    priority = list(
+        dict.fromkeys(c.heading for c, _ in ordered if c.section == "Projects")
+    )[:3]
     roles = list(
         dict.fromkeys(
             c.heading for c in p.claims if c.approved and c.section == "Experience"

@@ -54,6 +54,7 @@ def harness(tmp_path, monkeypatch):
         db.add(Control(id=1, owner="owner"))
     for module in [auth, pipeline]:
         monkeypatch.setattr(module, "Session", sessions)
+    monkeypatch.setattr(settings, "auto_discovery", False)
     monkeypatch.setattr(settings, "cron_secret", "z" * 40)
     monkeypatch.setattr(settings, "gemini_unbilled", False)
     monkeypatch.setattr(pipeline, "verify", lambda j: True)
@@ -501,3 +502,63 @@ def test_resume_preserves_roles_and_certifications_without_keyword_overlap():
     assert result["bullets"][0]["role"] == "Developer"
     with pytest.raises(ValueError):
         assemble(Job(title="Sales", description=""), p)
+
+
+def test_automatic_tick_respects_persisted_schedule(harness, monkeypatch):
+    _, sessions = harness
+    calls = []
+    monkeypatch.setattr(pipeline, "poll", lambda lease: calls.append(lease))
+    assert pipeline.tick(automatic=True) == {"ok": True}
+    assert pipeline.tick(automatic=True) == {"due": False}
+    assert len(calls) == 1
+    with sessions() as db:
+        control = db.get(Control, 1)
+        assert control.lease == 0
+        assert control.quota["scheduler"]["finish"] == control.synced
+
+
+def test_tracking_parameters_do_not_duplicate_leads():
+    from network import lead
+
+    a = lead(
+        "https://example.org/jobs/1?id=2&utm_source=feed#apply",
+        "Backend Intern",
+        "Example",
+        "India",
+    )
+    b = lead("https://example.org/jobs/1?id=2", "Backend Intern", "Example", "India")
+    assert a == b
+
+
+def test_gemini_edits_preserve_quantities_and_qualifiers():
+    from matching import grounded_wording
+
+    source = "Developed a service for up to 20 users in order to test latency."
+    assert grounded_wording(
+        "Built a service for up to 20 users to test latency.", source
+    ).startswith("Built")
+    assert (
+        grounded_wording("Built a service for 20 users to test latency.", source)
+        == source
+    )
+    assert (
+        grounded_wording("Built a service for up to 200 users to test latency.", source)
+        == source
+    )
+
+
+def test_compact_workspace_keeps_private_fields_in_detail_endpoints(harness):
+    client, _ = harness
+    client.headers["Authorization"] = "Bearer " + auth.tokens.dumps("owner")
+    client.put("/api/feed", json={"key": KEY})
+    client.put("/api/profile?version=0", json=PROFILE)
+    pipeline.tick()
+    data = client.get("/api/workspace?compact=true").json()
+    assert set(data["profile"]) == {"name"}
+    (job,) = data["jobs"]
+    assert "description" not in job and "notes" not in job
+    assert set(job["resume"]["content"]) == {"method"}
+    assert client.get(f"/api/jobs/{job['id']}/detail").json()["description"]
+    assert client.get(f"/api/resumes/{job['resume']['id']}").json()["content"][
+        "bullets"
+    ]
