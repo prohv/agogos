@@ -28,9 +28,9 @@ test("open workspace, verify one page, open application without changing status"
         bullets: [
           {
             id: "a",
-            heading: "Database",
+            heading: "Database · Backend",
             section: "Projects",
-            text: "Built SQL reports.",
+            text: "Built a résumé parser's SQL reports.",
           },
         ],
       },

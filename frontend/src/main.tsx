@@ -542,6 +542,14 @@ function Dashboard() {
   const work = jobs.filter((j) => !j.outcome && !j.dismissed);
   const count = (name: string) => work.filter((j) => group(j) === name).length;
   const activeCount = count("Processing");
+  const pendingPDFs = work.filter(
+    (j) => j.resume && !pdfs[j.resume.id]?.url && !pdfs[j.resume.id]?.error,
+  ).length;
+  const failedPDFs = count("PDF failed");
+  const showPDFStatus =
+    page === 0 &&
+    filter === "Ready to apply" &&
+    (pendingPDFs > 0 || failedPDFs > 0);
   const today = new Date().toLocaleDateString("sv-SE", {
     timeZone: "America/Los_Angeles",
   });
@@ -891,6 +899,27 @@ function Dashboard() {
                 </section>
               ) : page === 0 && !data.version ? null : (
                 <section className="list">
+                  {showPDFStatus && (
+                    <div className="item" role="status">
+                      {pendingPDFs > 0 && (
+                        <p>
+                          Preparing PDFs in this browser · {pendingPDFs}{" "}
+                          remaining. Keep this tab open.
+                        </p>
+                      )}
+                      {failedPDFs > 0 && (
+                        <div className="row wrap">
+                          <span>
+                            PDF generation failed for {failedPDFs}{" "}
+                            {failedPDFs === 1 ? "résumé" : "résumés"}.
+                          </span>
+                          <button onClick={() => choose("Blocked")}>
+                            View blocked items
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {filtered.map((j) => (
                     <div key={j.id} className="row item">
                       <button className="entry" onClick={() => select(j.id)}>

@@ -4,14 +4,14 @@ import { template, checkText } from "./src/template.ts";
 import assert from "node:assert/strict";
 const c = {
   name: "Test Student",
-  contact: "test@example.org",
+  contact: "test@example.org | GitHub",
   education: "B.Tech 2027",
   skills: ["C++", "SQL", "C#"],
   bullets: [
     {
       section: "Projects",
-      heading: "Queue & worker",
-      text: "Handled 50% more retries in test_case.",
+      heading: "Queue & worker · Backend",
+      text: "Handled >50% more retries in the résumé parser's test_case.",
     },
   ],
 };

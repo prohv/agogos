@@ -7,6 +7,10 @@ export type Content = {
   bullets: { id: string; section: string; heading: string; text: string }[];
 };
 const escapes: Record<string, string> = {
+  "\u00b7": "{\\normalfont\\textperiodcentered{}}",
+  "|": "\\texttt{\\char124}",
+  ">": "\\texttt{\\char62}",
+  "<": "\\texttt{\\char60}",
   _: "\\texttt{\\char95}",
   "\\": "\\textbackslash{}",
   "^": "\\textasciicircum{}",
@@ -15,7 +19,7 @@ const escapes: Record<string, string> = {
 const escape = (s: string) =>
   s
     .replace(/[\r\n\t]+/g, " ")
-    .replace(/[\\^~#$%&_{}]/g, (x) => escapes[x] ?? "\\" + x);
+    .replace(/[\\^~#$%&_{}\u00b7|<>]/g, (x) => escapes[x] ?? "\\" + x);
 export function template(c: Content, count: number) {
   const lines = [
     String.raw`\documentclass[10pt,a4paper]{article}
@@ -58,7 +62,13 @@ export function template(c: Content, count: number) {
   return [...lines, "\\end{document}"].join("\n");
 }
 export function checkText(text: string, c: Content, count: number) {
-  const norm = (s: string) => s.normalize("NFKC").replace(/[\s\-]+/g, "");
+  // OT1 emits the acute accent as a separate glyph before its base letter.
+  const norm = (s: string) =>
+    s
+      .replace(/\u00b4\s*([a-z])/gi, "$1\u0301")
+      .replace(/[‘’]/g, "'")
+      .normalize("NFKC")
+      .replace(/[\s\-]+/g, "");
   const extracted = norm(text);
   return [
     c.name,
