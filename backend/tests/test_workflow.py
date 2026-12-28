@@ -447,3 +447,57 @@ def test_search_filters(harness, monkeypatch):
     )
     assert keys == ["lever:acme"]
     assert [r["url"] for r in rows] == urls[:1]
+
+
+def test_resume_preserves_roles_and_certifications_without_keyword_overlap():
+    job = Job(title="Backend Intern", description="Python")
+    claims = [
+        dict(
+            id=str(i),
+            heading=f"Tool {i}",
+            section="Projects",
+            text=f"Built {i}",
+            tags=["Python"],
+            approved=True,
+        )
+        for i in range(8)
+    ]
+    claims.extend(
+        dict(
+            id=f"role{i}",
+            heading=f"Team {i}",
+            section="Experience",
+            text="Maintained services",
+            approved=True,
+            project=dict(
+                role="Developer", stack="Go", links="site https://example.org"
+            ),
+        )
+        for i in range(3)
+    )
+    claims.append(
+        dict(
+            id="cert",
+            section="Awards",
+            heading="Certificate",
+            text="Issuer",
+            approved=True,
+        )
+    )
+    claims.append(
+        dict(id="draft", section="Experience", heading="Draft", text="Private")
+    )
+    p = ProfileData(claims=claims)
+    result = assemble(job, p)
+    assert [b["id"] for b in result["bullets"]] == [
+        "role0",
+        "role1",
+        "role2",
+        "cert",
+        "0",
+        "1",
+        "2",
+    ]
+    assert result["bullets"][0]["role"] == "Developer"
+    with pytest.raises(ValueError):
+        assemble(Job(title="Sales", description=""), p)

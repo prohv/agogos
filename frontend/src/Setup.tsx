@@ -249,16 +249,36 @@ export function ProfileEditor({ data, save }: Props) {
                 {c.project && (
                   <details className="wide">
                     <summary>
-                      {c.project.fields.join(" · ")} · Project details
+                      {c.project.fields.join(" · ") || c.section} · Entry
+                      details
                     </summary>
                     {Object.entries(c.project)
-                      .filter(([k, v]) => k !== "fields" && v.length)
+                      .filter(
+                        ([k, v]) =>
+                          !["fields", "role", "stack", "links"].includes(k) &&
+                          v.length,
+                      )
                       .map(([k, v]) => (
                         <p key={k}>
                           <strong>{k}</strong>{" "}
                           {Array.isArray(v) ? v.join(" · ") : v}
                         </p>
                       ))}
+                    {(["role", "stack", "links"] as const).map((key) => (
+                      <label key={key}>
+                        {key === "links"
+                          ? "Public links (one label and HTTPS URL per line)"
+                          : key}
+                        <textarea
+                          value={c.project?.[key] || ""}
+                          onChange={(e) =>
+                            edit({
+                              project: { ...c.project!, [key]: e.target.value },
+                            })
+                          }
+                        />
+                      </label>
+                    ))}
                     <p>
                       Review the commit references against your Git history
                       before approving.
@@ -280,7 +300,9 @@ export function ProfileEditor({ data, save }: Props) {
                     onChange={(e) => edit({ section: e.target.value })}
                   >
                     {["Projects", "Experience", "Awards"].map((s) => (
-                      <option key={s}>{s}</option>
+                      <option key={s} value={s}>
+                        {s === "Awards" ? "Certifications" : s}
+                      </option>
                     ))}
                   </select>
                 </label>

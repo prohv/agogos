@@ -1,7 +1,7 @@
 import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { TeX } from "@lsd-cat/tstex";
-import { template, checkText, type Content } from "./template";
+import { template, checkText, minimumCount, type Content } from "./template";
 GlobalWorkerOptions.workerSrc = worker;
 let engine: TeX | undefined;
 export async function compile(c: Content) {
@@ -10,7 +10,8 @@ export async function compile(c: Content) {
     /* @vite-ignore */ path
   );
   engine ??= lib.createTeX({ texmf: "/texmf/", cache: "persistent" });
-  for (let n = c.bullets.length; n > 0; n--) {
+  const minimum = minimumCount(c);
+  for (let n = c.bullets.length; n >= minimum; n--) {
     const tex = template(c, n);
     const { pdf, log, ok } = await engine.compile({
       files: { "main.tex": tex },

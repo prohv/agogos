@@ -196,6 +196,9 @@ export function parseEvidence(raw: string, existing: Claim[]) {
         ? undefined
         : {
             fields: list(meta.fields, "project.fields"),
+            role: detail(meta.role),
+            stack: detail(meta.stack),
+            links: detail(meta.links),
             problem: detail(meta.problem),
             architecture: detail(meta.architecture),
             contribution: detail(meta.contribution),

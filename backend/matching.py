@@ -7,6 +7,9 @@ from db import now
 
 
 class Project(BaseModel):
+    role: str = ""
+    stack: str = ""
+    links: str = ""
     fields: list[str] = []
     problem: str = ""
     architecture: str = ""
@@ -222,7 +225,7 @@ def candidates(job, p):
     # Reserve one bullet per selected project before adding supporting detail.
     primary = [items[0] for items in projects.values()]
     extra = [c for items in projects.values() for c in items[1:3]]
-    return (primary + other[:6] + extra)[:12]
+    return primary + other[:6] + extra
 
 
 def assemble(job, p, picks=None):
@@ -241,31 +244,58 @@ def assemble(job, p, picks=None):
         c = choices.pop(key)
         ordered.append((c, [c.text, *c.variants][index]))
     ordered.extend((c, c.text) for c in choices.values())
-    # Keep the highest matching project first even when Gemini only sees a subset.
+    # Supplement the matched pool only after relevance has been established.
+    # Otherwise unrelated jobs could qualify on the strength of a fixed role.
+    included = {c.id for c, _ in ordered}
+    for c in p.claims:
+        if (
+            c.approved
+            and c.section in ("Experience", "Awards")
+            and c.id not in included
+        ):
+            ordered.append((c, c.text))
+    # Keep every role and certification ahead of optional supporting bullets.
     priority = list(dict.fromkeys(c.heading for c in pool if c.section == "Projects"))
-    first = []
-    for heading in priority:
-        item = next(
-            pair
-            for pair in ordered
-            if pair[0].section == "Projects" and pair[0].heading == heading
+    roles = list(
+        dict.fromkeys(
+            c.heading for c in p.claims if c.approved and c.section == "Experience"
         )
-        first.append(item)
-        ordered.remove(item)
-    ordered = first + ordered
+    )
+    groups = {}
+    for c, line in ordered:
+        groups.setdefault((c.section, c.heading), []).append((c, line))
+    experience = [groups["Experience", h] for h in roles]
+    projects = [groups["Projects", h] for h in priority]
+    awards = [pair for pair in ordered if pair[0].section == "Awards"]
+    ordered = [g[0] for g in experience] + awards + [g[0] for g in projects]
+    for i in (1, 2):
+        ordered.extend(g[i] for g in experience if len(g) > i)
+        ordered.extend(g[i] for g in projects if len(g) > i)
     bullets = []
     for c, line in ordered:
-        if line not in [b["text"] for b in bullets]:
+        if not any(
+            b["section"] == c.section
+            and b["heading"] == c.heading
+            and b["text"] == line
+            for b in bullets
+        ):
+            details = (
+                c.project.model_dump(include={"role", "stack", "links"})
+                if c.project
+                else {}
+            )
             bullets.append(
-                dict(id=c.id, heading=c.heading, section=c.section, text=line)
+                dict(
+                    id=c.id, heading=c.heading, section=c.section, text=line, **details
+                )
             )
     return dict(
         name=p.name,
         contact=p.contact,
         education=p.education,
-        skills=sorted(p.skills, key=lambda s: not contains(job.description, s))[:16],
-        bullets=bullets[:9],
+        skills=sorted(p.skills, key=lambda s: not contains(job.description, s))[:24],
+        bullets=bullets[: max(13, len(roles) + len(awards) + len(projects))],
         method="Gemini" if picks else "Local",
-        template="article-v1",
+        template="letter-v2",
         prompt="evidence-v2",
     )

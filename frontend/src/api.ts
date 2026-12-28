@@ -1,6 +1,9 @@
 import type { Content } from "./template";
 export type Claim = {
   project?: {
+    role?: string;
+    stack?: string;
+    links?: string;
     fields: string[];
     problem: string;
     architecture: string;
